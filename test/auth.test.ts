@@ -20,6 +20,7 @@ import {
 } from "../src/middleware/authenticationMiddleware.js";
 import { csrfProtection } from "../src/middleware/csrfProtection.js";
 import authRouter from "../src/routes/auth.routes.js";
+import { loginLimiter } from "../src/middleware/rateLimit.js";
 
 const id = new Types.ObjectId();
 const password = "test-password-only";
@@ -41,6 +42,8 @@ let account: {
   sessionVersion: number;
   password: string;
 };
+let accounts: Record<PrincipalType, typeof account>;
+const models = { admin: Admin, student: Student, teacher: Teacher, parent: Parent };
 let exists = true;
 let databaseError = false;
 let baseUrl: string;
@@ -83,34 +86,38 @@ after(async () => {
 });
 
 beforeEach(() => {
+  loginLimiter.resetKey("127.0.0.1");
   exists = true;
   databaseError = false;
   account = { _id: id, status: "active", role: "superadmin", sessionVersion: 3, password: passwordHash };
-  const query = () => ({
+  accounts = { admin: account, student: { ...account }, teacher: { ...account }, parent: { ...account } };
+  const query = (principal: PrincipalType) => () => ({
     select: async (projection: string) => {
       if (databaseError) throw new Error("Test database unavailable");
       if (!exists) return null;
-      const { password: storedPassword, sessionVersion, ...publicData } = account;
+      const { password: storedPassword, sessionVersion, role, ...publicData } = accounts[principal];
       const data = {
         ...publicData,
+        ...(principal === "admin" ? { role } : {}),
         ...(projection.includes("+sessionVersion") ? { sessionVersion } : {}),
         ...(projection.includes("+password") ? { password: storedPassword } : {}),
       };
       return { ...data, toObject: () => ({ ...data }) };
     },
   });
-  for (const model of [Admin, Student, Teacher, Parent]) {
-    mock.method(model, "findById", query);
+  for (const principal of principals) {
+    const model = models[principal];
+    mock.method(model, "findById", query(principal));
+    mock.method(model, "findOne", query(principal));
+    mock.method(model, "updateOne", async (filter, update) => {
+      if (databaseError) throw new Error("Test database unavailable");
+      assert.equal(filter._id.toString(), id.toString());
+      assert.deepEqual(update, { $inc: { sessionVersion: 1 } });
+      accounts[principal].sessionVersion += 1;
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+    });
   }
-  mock.method(Admin, "findOne", query);
   mock.method(AuditLog, "create", async () => ({}));
-  mock.method(Admin, "updateOne", async (filter, update) => {
-    if (databaseError) throw new Error("Test database unavailable");
-    assert.equal(filter._id.toString(), id.toString());
-    assert.deepEqual(update, { $inc: { sessionVersion: 1 } });
-    account.sessionVersion += 1;
-    return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
-  });
 });
 afterEach(() => mock.restoreAll());
 
@@ -169,7 +176,7 @@ for (const principal of principals) {
 
   for (const status of ["pending", "suspended", "expelled", "unknown"]) {
     test(`${principal}: ${status} accounts cannot authenticate`, async () => {
-      account.status = status;
+      accounts[principal].status = status;
       assert.equal((await request(`/api/test/${principal}`, access(principal))).status, 403);
     });
   }
@@ -207,7 +214,7 @@ test("deleted accounts are unauthorized; database failures reach the error handl
   assert.equal((await missing.json()).code, "ACCOUNT_NOT_FOUND");
   databaseError = true;
   assert.equal((await request("/api/test/admin", access())).status, 500);
-  assert.equal((await request("/api/auth/refresh", refresh(), {})).status, 500);
+  assert.equal((await request("/api/auth/admin/refresh", refresh(), {})).status, 500);
 });
 
 test("the role guard uses the authenticated admin's current database role", async () => {
@@ -219,7 +226,7 @@ test("the role guard uses the authenticated admin's current database role", asyn
 });
 
 test("login issues versioned cookies and refresh accepts them on its actual route", async () => {
-  const login = await request("/api/auth/login", "", {
+  const login = await request("/api/auth/admin/login", "", {
     email: "admin@example.test", password, rememberMe: true,
   });
   assert.equal(login.status, 200);
@@ -227,8 +234,8 @@ test("login issues versioned cookies and refresh accepts them on its actual rout
   const refreshToken = cookieValue(login, "refresh_token");
   assert.equal(verifyToken(refreshToken, "admin", true).sv, 3);
   assert.ok(login.headers.getSetCookie().some((cookie) =>
-    cookie.startsWith("refresh_token=") && cookie.includes("Path=/api/auth/refresh")));
-  const renewed = await request("/api/auth/refresh", `refresh_token=${refreshToken}`, {});
+    cookie.startsWith("refresh_token=") && cookie.includes("Path=/api/auth/admin/refresh")));
+  const renewed = await request("/api/auth/admin/refresh", `refresh_token=${refreshToken}`, {});
   assert.equal(renewed.status, 200);
   assert.equal(verifyToken(cookieValue(renewed, "admin_token"), "admin").sv, 3);
   const data = (await renewed.json()).data.admin;
@@ -237,7 +244,7 @@ test("login issues versioned cookies and refresh accepts them on its actual rout
 });
 
 test("login without rememberMe clears a previous refresh cookie", async () => {
-  const response = await request("/api/auth/login", refresh(), {
+  const response = await request("/api/auth/admin/login", refresh(), {
     email: "admin@example.test", password,
   });
   assert.equal(response.status, 200);
@@ -247,37 +254,37 @@ test("login without rememberMe clears a previous refresh cookie", async () => {
 for (const status of ["pending", "suspended", "expelled"]) {
   test(`${status} accounts cannot log in or refresh`, async () => {
     account.status = status;
-    assert.equal((await request("/api/auth/login", "", {
+    assert.equal((await request("/api/auth/admin/login", "", {
       email: "admin@example.test", password,
     })).status, 403);
-    assert.equal((await request("/api/auth/refresh", refresh(), {})).status, 403);
+    assert.equal((await request("/api/auth/admin/refresh", refresh(), {})).status, 403);
   });
 }
 
 test("refresh rejects revoked, missing, invalid and access tokens", async () => {
-  const revoked = await request("/api/auth/refresh", refresh(2), {});
+  const revoked = await request("/api/auth/admin/refresh", refresh(2), {});
   assert.equal(revoked.status, 401);
   assert.equal((await revoked.json()).code, "SESSION_INVALIDATED");
   assert.equal(cookieValue(revoked, "refresh_token"), "");
   for (const cookie of ["", "refresh_token=invalid", `refresh_token=${signAccessToken(id.toString(), "admin", 3)}`]) {
-    assert.equal((await request("/api/auth/refresh", cookie, {})).status, 401);
+    assert.equal((await request("/api/auth/admin/refresh", cookie, {})).status, 401);
   }
 });
 
 test("logout increments the stored version and revokes existing access and refresh tokens", async () => {
   const oldAccess = access();
   const oldRefresh = refresh();
-  const noCsrf = await request("/api/auth/logout", oldAccess, {});
+  const noCsrf = await request("/api/auth/admin/logout", oldAccess, {});
   assert.equal(noCsrf.status, 403);
   assert.equal(account.sessionVersion, 3);
-  const logout = await request("/api/auth/logout", `${oldAccess}; csrf_token=test-csrf`, {});
+  const logout = await request("/api/auth/admin/logout", `${oldAccess}; csrf_token=test-csrf`, {});
   assert.equal(logout.status, 200);
   assert.equal(account.sessionVersion, 4);
   for (const cookie of ["admin_token", "refresh_token", "csrf_token"]) {
     assert.equal(cookieValue(logout, cookie), "");
   }
   assert.equal((await request("/api/test/admin", oldAccess)).status, 401);
-  assert.equal((await request("/api/auth/refresh", oldRefresh, {})).status, 401);
+  assert.equal((await request("/api/auth/admin/refresh", oldRefresh, {})).status, 401);
   assert.equal((await request("/api/test/admin", access())).status, 200);
 });
 
@@ -294,3 +301,102 @@ test("model defaults preserve existing accounts at version zero and reject inval
     }
   }
 });
+
+for (const principal of principals) {
+  test(`${principal}: login, me, refresh and logout form a complete isolated session lifecycle`, async () => {
+    const base = `/api/auth/${principal}`;
+    const login = await request(`${base}/login`, "", {
+      email: `${principal}@example.test`, password, rememberMe: true,
+    });
+    assert.equal(login.status, 200);
+    const token = cookieValue(login, `${principal}_token`);
+    const refreshToken = cookieValue(login, "refresh_token");
+    assert.equal(verifyToken(token, principal).sv, 3);
+    assert.equal(verifyToken(refreshToken, principal, true).sv, 3);
+    assert.ok(login.headers.getSetCookie().some((cookie) =>
+      cookie.startsWith("refresh_token=") && cookie.includes(`Path=${base}/refresh`)));
+    const accessCookie = `${principal}_token=${token}`;
+
+    const me = await request(`${base}/me`, accessCookie);
+    assert.equal(me.status, 200);
+    const meData = (await me.json()).data;
+    assert.equal(meData._id, id.toString());
+    assert.equal(meData.password, undefined);
+    assert.equal(meData.sessionVersion, undefined);
+
+    const renewed = await request(`${base}/refresh`, `refresh_token=${refreshToken}`, {});
+    assert.equal(renewed.status, 200);
+    assert.equal(verifyToken(cookieValue(renewed, `${principal}_token`), principal).sv, 3);
+    const refreshedData = (await renewed.json()).data[principal];
+    assert.equal(refreshedData.password, undefined);
+    assert.equal(refreshedData.sessionVersion, undefined);
+
+    const noCsrf = await request(`${base}/logout`, accessCookie, {});
+    assert.equal(noCsrf.status, 403);
+    const logout = await request(`${base}/logout`, `${accessCookie}; csrf_token=test-csrf`, {});
+    assert.equal(logout.status, 200);
+    assert.equal(cookieValue(logout, `${principal}_token`), "");
+    assert.equal(cookieValue(logout, "refresh_token"), "");
+    assert.ok(logout.headers.getSetCookie().some((cookie) =>
+      cookie.startsWith("refresh_token=") && cookie.includes(`Path=${base}/refresh`)));
+    assert.equal(accounts[principal].sessionVersion, 4);
+    for (const other of principals.filter((value) => value !== principal)) {
+      assert.equal(accounts[other].sessionVersion, 3);
+    }
+    assert.equal((await request(`${base}/me`, accessCookie)).status, 401);
+    assert.equal((await request(`${base}/refresh`, `refresh_token=${refreshToken}`, {})).status, 401);
+  });
+
+  test(`${principal}: protected endpoints reject missing and wrong-category sessions`, async () => {
+    const base = `/api/auth/${principal}`;
+    const other = principal === "admin" ? "student" : "admin";
+    const wrongAccess = `${principal}_token=${signAccessToken(id.toString(), other, 3)}`;
+    const wrongRefresh = `refresh_token=${signRefreshToken(id.toString(), other, 3)}`;
+    assert.equal((await request(`${base}/me`)).status, 401);
+    assert.equal((await request(`${base}/me`, wrongAccess)).status, 401);
+    assert.equal((await request(`${base}/logout`, "csrf_token=test-csrf", {})).status, 401);
+    assert.equal((await request(`${base}/refresh`, wrongRefresh, {})).status, 401);
+    assert.equal((await request(`${base}/refresh`, "", {})).status, 401);
+  });
+
+  test(`${principal}: login uses only its category and validates credentials and input`, async () => {
+    const path = `/api/auth/${principal}/login`;
+    const invalidPassword = await request(path, "", { email: "test@example.test", password: "wrong-password" });
+    assert.equal(invalidPassword.status, 401);
+    assert.equal(invalidPassword.headers.getSetCookie().length, 0);
+    for (const body of [
+      {}, { email: { $ne: null }, password },
+      { email: "test@example.test", password: 123 },
+      { email: "test@example.test", password, rememberMe: "false" },
+    ]) {
+      assert.equal((await request(path, "", body)).status, 400);
+    }
+    mock.method(models[principal], "findOne", () => ({ select: async () => null }));
+    const missingAccount = await request(path, "", { email: "test@example.test", password });
+    assert.equal(missingAccount.status, 401);
+    assert.equal(missingAccount.headers.getSetCookie().length, 0);
+  });
+
+  test(`${principal}: non-remembered login clears only its refresh-cookie path`, async () => {
+    const response = await request(`/api/auth/${principal}/login`, "", {
+      email: "test@example.test", password, rememberMe: false,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(cookieValue(response, "refresh_token"), "");
+    assert.ok(response.headers.getSetCookie().some((cookie) =>
+      cookie.startsWith("refresh_token=") && cookie.includes(`Path=/api/auth/${principal}/refresh`)));
+  });
+
+  for (const status of ["pending", "suspended", "expelled"]) {
+    test(`${principal}: ${status} status blocks login, me and refresh`, async () => {
+      accounts[principal].status = status;
+      const base = `/api/auth/${principal}`;
+      const login = await request(`${base}/login`, "", { email: "test@example.test", password });
+      assert.equal(login.status, 403);
+      assert.equal(login.headers.getSetCookie().length, 0);
+      assert.equal((await request(`${base}/me`, access(principal))).status, 403);
+      const token = signRefreshToken(id.toString(), principal, 3);
+      assert.equal((await request(`${base}/refresh`, `refresh_token=${token}`, {})).status, 403);
+    });
+  }
+}
