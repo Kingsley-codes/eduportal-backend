@@ -4,15 +4,15 @@ import mongoose from "mongoose";
 import type { Request, Response } from "express";
 
 const PORT = process.env.PORT || 3000;
-const MONGO_URI = process.env.MONGO_URI;
+const MONGODB_URI = process.env.MONGODB_URI;
 
-if (!MONGO_URI) {
-  throw new Error("MONGO_URI is not defined");
+if (!MONGODB_URI) {
+  throw new Error("MONGODB_URI is not defined");
 }
 
 // Connect to MongoDB Atlas
 try {
-  await mongoose.connect(MONGO_URI);
+  await mongoose.connect(MONGODB_URI);
   console.log("MongoDB Connected Successfully");
 } catch (error) {
   console.error("Application initialization error:", error);
