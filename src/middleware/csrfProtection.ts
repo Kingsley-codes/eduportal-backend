@@ -27,17 +27,20 @@ export function setCsrfToken(req: Request, res: Response): void {
 }
 
 /** Protects cookie-authenticated state changes with a double-submit token. */
-export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
+export function csrfProtection(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
   const publicPostPaths = new Set([
-    "/api/auth/login",
-    "/api/auth/register",
-    "/api/auth/verify-signup",
-    "/api/auth/resend-signup-otp",
-    "/api/auth/forgot-password",
-    "/api/auth/reset-password",
-    "/api/auth/refresh",
-    "/api/admin/auth/login",
-    "/api/admin/auth/refresh",
+    "/api/auth/student/login",
+    "/api/auth/student/refresh",
+    "/api/auth/admin/login",
+    "/api/auth/admin/refresh",
+    "/api/auth/teacher/login",
+    "/api/auth/teacher/refresh",
+    "/api/auth/parent/login",
+    "/api/auth/parent/refresh",
   ]);
   const routePath = `${req.baseUrl}${req.path}`;
   if (SAFE_METHODS.has(req.method) || publicPostPaths.has(routePath)) {

@@ -3,7 +3,7 @@ import app, { server } from "./app.js";
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 4000;
 const MONGODB_URI = process.env.MONGODB_URI;
 
 if (!MONGODB_URI) {
@@ -41,5 +41,5 @@ app.use((err: any, req: any, res: any, _next: any) => {
 // Use HTTP server (not app) to support WebSocket upgrades
 server.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
-  console.log(`WebSocket available at ws://localhost:${PORT}/ws/trades`);
+  // console.log(`WebSocket available at ws://localhost:${PORT}/ws/trades`);
 });
