@@ -17,21 +17,25 @@ export interface SessionJwtPayload extends JwtPayload {
   sv: number;
 }
 
-const issuer = "scopy-trade";
+const issuer = "eduportal-backend";
 const signingSecret = () => process.env.JWT_SECRET;
 
 function signToken(
   id: string,
   tokenType: TokenType,
+  sessionVersion: number,
   expiresIn: string | undefined,
   secret: string | undefined,
 ): string {
   if (!secret) throw new Error("JWT signing secret is not configured");
   if (!expiresIn) throw new Error("JWT expiration is not configured");
-  return jwt.sign({ tokenType }, secret, {
+  if (!Number.isSafeInteger(sessionVersion) || sessionVersion < 0) {
+    throw new Error("Invalid session version");
+  }
+  return jwt.sign({ tokenType, sv: sessionVersion }, secret, {
     subject: id,
     issuer,
-    audience: tokenType.startsWith("admin_") ? "admin" : "user",
+    audience: tokenType.split("_")[0]!,
     algorithm: "HS256",
     expiresIn: expiresIn as NonNullable<SignOptions["expiresIn"]>,
   });
@@ -40,10 +44,12 @@ function signToken(
 export const signAccessToken = (
   id: string,
   principal: PrincipalType,
+  sessionVersion: number,
 ): string => {
   return signToken(
     id,
     `${principal}_access`,
+    sessionVersion,
     process.env.JWT_EXPIRES_IN,
     signingSecret(),
   );
@@ -52,10 +58,12 @@ export const signAccessToken = (
 export const signRefreshToken = (
   id: string,
   principal: PrincipalType,
+  sessionVersion: number,
 ): string => {
   return signToken(
     id,
     `${principal}_refresh`,
+    sessionVersion,
     process.env.JWT_REFRESH_EXPIRES_IN,
     signingSecret(),
   );
@@ -73,13 +81,17 @@ export function verifyToken(
     algorithms: ["HS256"],
     issuer,
     audience: principal,
-  }) as SessionJwtPayload;
+  });
   if (
-    !decoded.sub ||
+    typeof decoded === "string" ||
+    typeof decoded.sub !== "string" ||
+    !/^[a-f\d]{24}$/i.test(decoded.sub) ||
     decoded.tokenType !== expectedType ||
-    !Number.isInteger(decoded.sv)
+    !Number.isSafeInteger(decoded.sv) ||
+    decoded.sv < 0 ||
+    typeof decoded.exp !== "number"
   ) {
     throw new Error("Invalid session token");
   }
-  return decoded;
+  return decoded as SessionJwtPayload;
 }

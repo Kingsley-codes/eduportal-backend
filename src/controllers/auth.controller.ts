@@ -1,4 +1,4 @@
-import { Request, Response } from "express";
+import { Request, Response, NextFunction } from "express";
 import bcrypt from "bcrypt";
 import Admin from "../models/admin.model.js";
 import AuditLog from "../models/audit.log.model.js";
@@ -13,6 +13,9 @@ import {
   isSecureRequest,
   setCsrfToken,
 } from "../middleware/csrfProtection.js";
+import { userAccessError } from "../middleware/authenticationMiddleware.js";
+
+const refreshCookiePath = "/api/auth/refresh";
 
 export const adminLogin = async (
   req: Request<{}, {}, LoginRequestBody>,
@@ -47,10 +50,19 @@ export const adminLogin = async (
       });
     }
 
-    const token = signAccessToken(admin._id.toString(), "admin");
+    const accessError = userAccessError(admin);
+    if (accessError) {
+      return res.status(403).json(accessError);
+    }
 
-    const adminObj = admin.toObject();
-    delete adminObj.password;
+    const token = signAccessToken(
+      admin._id.toString(),
+      "admin",
+      admin.sessionVersion,
+    );
+    const refreshToken = rememberMe
+      ? signRefreshToken(admin._id.toString(), "admin", admin.sessionVersion)
+      : undefined;
 
     await AuditLog.create({
       action: "Admin login attempt",
@@ -69,15 +81,20 @@ export const adminLogin = async (
     });
     setCsrfToken(req, res);
 
-    if (rememberMe) {
-      const refreshToken = signRefreshToken(admin._id.toString(), "admin");
-
+    if (refreshToken) {
       res.cookie("refresh_token", refreshToken, {
         httpOnly: true,
         secure: isSecure,
         sameSite: isSecure ? "none" : "lax",
-        path: "/api/auth/admin/refresh", // very important
+        path: refreshCookiePath,
         maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      });
+    } else {
+      res.clearCookie("refresh_token", {
+        httpOnly: true,
+        secure: isSecure,
+        sameSite: isSecure ? "none" : "lax",
+        path: refreshCookiePath,
       });
     }
 
@@ -95,7 +112,25 @@ export const adminLogin = async (
   }
 };
 
-export const adminLogout = async (req: Request, res: Response) => {
+export const adminLogout = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (!req.admin) {
+    return res.status(401).json({
+      status: "fail",
+      message: "Authentication required",
+    });
+  }
+
+  try {
+    // Account-wide revocation invalidates both access and refresh tokens.
+    await Admin.updateOne({ _id: req.admin }, { $inc: { sessionVersion: 1 } });
+  } catch (error) {
+    return next(error);
+  }
+
   const isSecure = isSecureRequest(req);
 
   res.clearCookie("admin_token", {
@@ -108,12 +143,12 @@ export const adminLogout = async (req: Request, res: Response) => {
     httpOnly: true,
     secure: isSecure,
     sameSite: isSecure ? "none" : "lax",
-    path: "/api/auth/admin/refresh",
+    path: refreshCookiePath,
   });
 
   res.clearCookie("csrf_token", csrfCookieOptions(req));
 
-  res.status(200).json({
+  return res.status(200).json({
     status: "success",
     message: "Logged out successfully",
   });
@@ -143,41 +178,72 @@ export const adminWhoami = async (req: Request, res: Response) => {
   }
 };
 
-export const AdminRefreshToken = async (req: Request, res: Response) => {
+export const AdminRefreshToken = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const refreshToken: unknown = req.cookies?.refresh_token;
+  if (typeof refreshToken !== "string" || !refreshToken) {
+    return res.status(401).json({
+      status: "fail",
+      code: "TOKEN_MISSING",
+      message: "Refresh token missing",
+    });
+  }
+
+  const isSecure = isSecureRequest(req);
+  const clearRefreshCookie = () =>
+    res.clearCookie("refresh_token", {
+      httpOnly: true,
+      secure: isSecure,
+      sameSite: isSecure ? "none" : "lax",
+      path: refreshCookiePath,
+    });
+
+  let decoded: ReturnType<typeof verifyToken>;
   try {
-    const refreshToken = req.cookies.refresh_token;
-    if (!refreshToken) {
-      return res.status(401).json({
-        status: "fail",
-        message: "Refresh token missing",
-      });
-    }
-    const isSecure = isSecureRequest(req);
-    const decoded = verifyToken(refreshToken, "admin", true);
+    decoded = verifyToken(refreshToken, "admin", true);
+  } catch {
+    clearRefreshCookie();
+    return res.status(401).json({
+      status: "fail",
+      code: "INVALID_TOKEN",
+      message: "Invalid or expired refresh token",
+    });
+  }
 
-    if (!decoded) {
-      res.clearCookie("refresh_token", {
-        httpOnly: true,
-        secure: isSecure,
-        sameSite: isSecure ? "none" : "lax",
-        path: "/api/auth/admin/refresh",
-      });
-
-      return res.status(401).json({
-        status: "fail",
-        message: "Invalid or expired refresh token",
-      });
-    }
-
-    const admin = await Admin.findById(decoded.sub).select("-password");
+  try {
+    const admin = await Admin.findById(decoded.sub).select("+sessionVersion");
     if (!admin) {
+      clearRefreshCookie();
       return res.status(401).json({
         status: "fail",
+        code: "ACCOUNT_NOT_FOUND",
         message: "Invalid or expired refresh token",
       });
     }
 
-    const newAccessToken = signAccessToken(admin._id.toString(), "admin");
+    if (decoded.sv !== admin.sessionVersion) {
+      clearRefreshCookie();
+      return res.status(401).json({
+        status: "fail",
+        code: "SESSION_INVALIDATED",
+        message: "Your session has expired. Please sign in again.",
+      });
+    }
+
+    const accessError = userAccessError(admin);
+    if (accessError) {
+      clearRefreshCookie();
+      return res.status(403).json(accessError);
+    }
+
+    const newAccessToken = signAccessToken(
+      admin._id.toString(),
+      "admin",
+      admin.sessionVersion,
+    );
 
     res.cookie("admin_token", newAccessToken, {
       httpOnly: true,
@@ -187,16 +253,12 @@ export const AdminRefreshToken = async (req: Request, res: Response) => {
     });
     setCsrfToken(req, res);
 
+    const { sessionVersion: _sessionVersion, ...adminData } = admin.toObject();
     return res.status(200).json({
       status: "success",
-      data: { admin },
+      data: { admin: adminData },
     });
-  } catch (err: any) {
-    console.error("Refresh token error:", err);
-
-    return res.status(401).json({
-      status: "error",
-      message: "Failed to refresh access token",
-    });
+  } catch (error) {
+    return next(error);
   }
 };

@@ -68,6 +68,9 @@ const teacherSchema = new Schema(
     sessionVersion: {
       type: Number,
       default: 0,
+      select: false,
+      min: 0,
+      validate: Number.isSafeInteger,
     },
   },
   { timestamps: true },

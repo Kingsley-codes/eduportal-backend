@@ -1,12 +1,10 @@
 import { Request, Response, RequestHandler, NextFunction } from "express";
 import Student from "../models/student.model.js";
 import Admin from "../models/admin.model.js";
-import { verifyToken } from "../helpers/jwtHelper.js";
+import { verifyToken, type PrincipalType } from "../helpers/jwtHelper.js";
 import Teacher from "../models/teacher.model.js";
 import Parent from "../models/parent.model.js";
 import type { Types } from "mongoose";
-
-export type PrincipalType = "student" | "teacher" | "parent" | "admin";
 
 export type AccountStatus = "active" | "pending" | "suspended" | "expelled";
 
@@ -50,12 +48,8 @@ export function userAccessError(user: AccountAccess) {
   return null;
 }
 
-type SchoolPrincipal = Extract<PrincipalType, "student" | "teacher" | "parent">;
-
-interface AuthAccount {
+interface AuthAccount extends AccountAccess {
   _id: Types.ObjectId;
-  status: string;
-  isVerified: boolean;
   sessionVersion: number;
 }
 
@@ -63,7 +57,7 @@ type FindAccount = (id: string) => PromiseLike<AuthAccount | null>;
 
 // Reusable authentication middleware factory
 function createAuthMiddleware(
-  principal: SchoolPrincipal,
+  principal: PrincipalType,
   findAccount: FindAccount,
 ): RequestHandler {
   return async (
@@ -142,71 +136,48 @@ function createAuthMiddleware(
 // Student authentication
 export const studentAuthenticate: RequestHandler = createAuthMiddleware(
   "student",
-  (id) => Student.findById(id).select("_id status isVerified +sessionVersion"),
+  (id) => Student.findById(id).select("_id status +sessionVersion"),
 );
 
 // Teacher authentication
 export const teacherAuthenticate: RequestHandler = createAuthMiddleware(
   "teacher",
-  (id) => Teacher.findById(id).select("_id status isVerified +sessionVersion"),
+  (id) => Teacher.findById(id).select("_id status +sessionVersion"),
 );
 
 // Parent authentication
 export const parentAuthenticate: RequestHandler = createAuthMiddleware(
   "parent",
-  (id) => Parent.findById(id).select("_id status isVerified +sessionVersion"),
+  (id) => Parent.findById(id).select("_id status +sessionVersion"),
 );
 
-export const adminAuthenticate = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) => {
-  try {
-    let token = req.cookies.admin_token;
-
-    if (!token) {
-      return res.status(401).json({
-        status: "fail",
-        message: "Not authorized, no token",
-      });
-    }
-
-    const decoded = verifyToken(token, "admin");
-
-    const currentUser = await Admin.findById(decoded.sub).select(
-      "+sessionVersion",
-    );
-    if (!currentUser) throw new Error("Invalid session");
-
-    req.admin = currentUser._id;
-    return next();
-  } catch (err: any) {
-    console.error("Protect error:", err);
-    return res.status(401).json({
-      status: "fail",
-      message: "Invalid or expired session",
-    });
-  }
-};
+export const adminAuthenticate: RequestHandler = createAuthMiddleware(
+  "admin",
+  (id) => Admin.findById(id).select("_id status +sessionVersion"),
+);
 
 export function requireRole(allowedRoles: string[]) {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      if (!req.user) {
+      if (!req.admin) {
         return res.status(401).json({
           status: "error",
           message: "Authentication required",
         });
       }
 
-      const user = await Student.findById(req.user);
+      const user = await Admin.findById(req.admin).select("role status");
 
       if (!user) {
         return res.status(401).json({
           status: "error",
           message: "User not found",
         });
+      }
+
+      const accessError = userAccessError(user);
+      if (accessError) {
+        return res.status(403).json(accessError);
       }
 
       if (!allowedRoles.includes(user.role)) {

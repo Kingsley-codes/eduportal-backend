@@ -11,12 +11,12 @@ import { loginLimiter } from "../middleware/rateLimit.js";
 const authRouter: Router = Router();
 
 // POST /api/admin/auth/login
-authRouter.post("/login", loginLimiter, adminLogin);
+authRouter.post("/admin/login", loginLimiter, adminLogin);
 
-authRouter.post("/logout", adminAuthenticate, adminLogout);
+authRouter.post("/admin/logout", adminAuthenticate, adminLogout);
 
-authRouter.post("/refresh", AdminRefreshToken);
+authRouter.post("/admin/refresh", AdminRefreshToken);
 
-authRouter.get("/me", adminAuthenticate, adminWhoami);
+authRouter.get("/admin/me", adminAuthenticate, adminWhoami);
 
 export default authRouter;
