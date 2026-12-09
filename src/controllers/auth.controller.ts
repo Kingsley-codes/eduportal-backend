@@ -83,7 +83,7 @@ export const adminLogin = async (
 
     return res.status(200).json({
       status: "success",
-      data: { admin: adminObj },
+      message: "Logged in successfully",
     });
   } catch (err: any) {
     console.error("Admin login error:", err);

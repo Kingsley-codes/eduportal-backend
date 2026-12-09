@@ -14,6 +14,11 @@ const teacherSchema = new Schema(
       required: true,
       trim: true,
     },
+    status: {
+      type: String,
+      enum: ["active", "pending", "suspended", "expelled"],
+      default: "pending",
+    },
     email: {
       type: String,
       required: true,
@@ -60,6 +65,10 @@ const teacherSchema = new Schema(
       ref: "Class",
       index: true,
     },
+    sessionVersion: {
+      type: Number,
+      default: 0,
+    },
   },
   { timestamps: true },
 );
@@ -70,10 +79,8 @@ teacherSchema.methods.comparePassword = async function (
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-export type TeacherDocument = HydratedDocument<
-  InferSchemaType<typeof teacherSchema>
->;
-
-const Teacher = model<TeacherDocument>("Teacher", teacherSchema);
+export type ITeacher = InferSchemaType<typeof teacherSchema>;
+export type TeacherDocument = HydratedDocument<ITeacher>;
+const Teacher = model("Teacher", teacherSchema);
 
 export default Teacher;

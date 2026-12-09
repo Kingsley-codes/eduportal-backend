@@ -1,4 +1,4 @@
-import express from "express";
+import express, { NextFunction } from "express";
 import compression from "compression";
 import "dotenv/config";
 import helmet from "helmet";
@@ -8,6 +8,7 @@ import cors from "cors";
 import { createServer } from "http";
 import { sanitize } from "./middleware/mongodbSantizer.js";
 import { csrfProtection } from "./middleware/csrfProtection.js";
+import authRouter from "./routes/auth.routes.js";
 
 // Rate limiting configuration
 const limiter = rateLimit({
@@ -25,7 +26,7 @@ const allowedOrigins = [
   process.env.FRONTEND_LOCALHOST,
 ].filter(Boolean) as string[];
 
-const app = express();
+const app: express.Application = express();
 const server = createServer(app);
 
 // ─── Graceful Shutdown ───────────────────────────────────────────────────────
@@ -83,7 +84,7 @@ app.use((req, res, next) => {
 app.use("/api", csrfProtection);
 
 // Define API routes
-// app.use("/api/auth", authRouter);
+app.use("/api/auth", authRouter);
 
 export { server };
 export default app;

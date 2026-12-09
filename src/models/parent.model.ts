@@ -52,6 +52,15 @@ const parentSchema = new Schema(
       minlength: 8,
       select: false,
     },
+    status: {
+      type: String,
+      enum: ["active", "pending", "suspended", "expelled"],
+      default: "pending",
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
+    },
     children: [
       {
         type: Schema.Types.ObjectId,
@@ -69,10 +78,8 @@ parentSchema.methods.comparePassword = async function (
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-export type ParentDocument = HydratedDocument<
-  InferSchemaType<typeof parentSchema>
->;
-
-const Parent = model<ParentDocument>("Parent", parentSchema);
+export type IParent = InferSchemaType<typeof parentSchema>;
+export type ParentDocument = HydratedDocument<IParent>;
+const Parent = model("Parent", parentSchema);
 
 export default Parent;

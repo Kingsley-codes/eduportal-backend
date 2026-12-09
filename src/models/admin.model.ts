@@ -53,6 +53,15 @@ const adminSchema = new Schema(
       enum: ["finance", "admissions", "records", "superadmin"],
       default: "admissions",
     },
+    status: {
+      type: String,
+      enum: ["active", "pending", "suspended", "expelled"],
+      default: "pending",
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
+    },
   },
   { timestamps: true },
 );

@@ -93,6 +93,15 @@ const studentSchema = new Schema(
       unique: true,
       required: true,
     },
+    status: {
+      type: String,
+      enum: ["active", "pending", "suspended", "expelled"],
+      default: "pending",
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
+    },
   },
   {
     timestamps: true,
@@ -105,10 +114,8 @@ studentSchema.methods.comparePassword = async function (
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-export type StudentDocument = HydratedDocument<
-  InferSchemaType<typeof studentSchema>
->;
-
-const Student = model<StudentDocument>("Student", studentSchema);
+export type IStudent = InferSchemaType<typeof studentSchema>;
+export type StudentDocument = HydratedDocument<IStudent>;
+const Student = model("Student", studentSchema);
 
 export default Student;
