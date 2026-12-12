@@ -1,0 +1,100 @@
+import { EmailJob } from "../models/platform.model.js";
+import { check, decrypt } from "../helpers/platform.js";
+
+export function requireEmailConfiguration() {
+  for (const key of [
+    "GMAIL_CLIENT_ID",
+    "GMAIL_CLIENT_SECRET",
+    "GMAIL_REFRESH_TOKEN",
+    "GMAIL_SENDER",
+    "EMAIL_ENCRYPTION_KEY",
+    "FRONTEND_URL",
+  ]) {
+    check(
+      process.env[key],
+      `Email delivery is unavailable: ${key} is not configured`,
+      503,
+    );
+  }
+  const url = new URL(process.env.FRONTEND_URL!);
+  check(
+    process.env.NODE_ENV !== "production" || url.protocol === "https:",
+    "Production frontend URL must use HTTPS",
+    503,
+  );
+  check(!/[\r\n]/.test(process.env.GMAIL_SENDER!), "Invalid Gmail sender", 503);
+}
+
+export async function sendGmail(to: string, subject: string, body: string) {
+  requireEmailConfiguration();
+  check(!/[\r\n]/.test(to + subject), "Invalid mail headers");
+  const oauth = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({
+      client_id: process.env.GMAIL_CLIENT_ID!,
+      client_secret: process.env.GMAIL_CLIENT_SECRET!,
+      refresh_token: process.env.GMAIL_REFRESH_TOKEN!,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!oauth.ok) throw new Error("Gmail authorization failed");
+  const token = (await oauth.json()) as { access_token?: string };
+  check(token.access_token, "Gmail authorization failed", 503);
+  const raw = Buffer.from(
+    `From: ${process.env.GMAIL_SENDER}\r\nTo: ${to}\r\nSubject: ${subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${body}`,
+  ).toString("base64url");
+  const response = await fetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        Authorization: `Bearer ${token.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ raw }),
+    },
+  );
+  if (!response.ok) throw new Error("Gmail delivery failed");
+}
+
+export async function deliverNextEmail() {
+  const job = await EmailJob.findOneAndUpdate(
+    {
+      $or: [
+        { status: "pending" },
+        { status: "sending", leaseUntil: { $lt: new Date() } },
+      ],
+    },
+    {
+      $set: { status: "sending", leaseUntil: new Date(Date.now() + 60000) },
+      $inc: { attempts: 1 },
+    },
+    { returnDocument: "after" },
+  ).select("+encryptedBody");
+  if (!job) return false;
+  try {
+    await sendGmail(job.to, job.subject, decrypt(job.encryptedBody));
+    await EmailJob.updateOne(
+      { _id: job._id },
+      {
+        $set: { status: "sent" },
+        $unset: { encryptedBody: 1, error: 1, leaseUntil: 1 },
+      },
+    );
+  } catch {
+    await EmailJob.updateOne(
+      { _id: job._id },
+      {
+        $set: {
+          status: "failed",
+          error:
+            "Gmail could not confirm delivery. Check configuration and resend.",
+        },
+        $unset: { leaseUntil: 1 },
+      },
+    );
+  }
+  return true;
+}

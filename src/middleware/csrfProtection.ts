@@ -33,6 +33,8 @@ export function csrfProtection(
   next: NextFunction,
 ): void {
   const publicPostPaths = new Set([
+    "/api/account/account/complete",
+    "/api/teacher/account/photo",
     "/api/auth/student/login",
     "/api/auth/student/refresh",
     "/api/auth/admin/login",

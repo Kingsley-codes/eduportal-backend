@@ -46,6 +46,7 @@ const adminSchema = new Schema(
     },
     profilePhoto: {
       publicId: { type: String },
+      format: { type: String },
       url: { type: String },
     },
     role: {

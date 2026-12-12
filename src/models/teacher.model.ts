@@ -51,6 +51,7 @@ const teacherSchema = new Schema(
     },
     profilePhoto: {
       publicId: { type: String },
+      format: { type: String },
       url: { type: String },
     },
     subjects: [

@@ -37,4 +37,5 @@ npm-debug.log*
 next-env.d.ts
 /dist
 
-School_Management_System_PRD_v1.1 (1)
+*-results.log
+/docs

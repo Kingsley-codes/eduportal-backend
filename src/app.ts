@@ -9,16 +9,13 @@ import { createServer } from "http";
 import { sanitize } from "./middleware/mongodbSantizer.js";
 import { csrfProtection } from "./middleware/csrfProtection.js";
 import authRouter from "./routes/auth.routes.js";
-
-// Rate limiting configuration
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 70,
-  skip: (req) => req.method === "GET",
-  message: "Too many requests from this IP, please try again later",
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-});
+import { randomUUID } from "node:crypto";
+import schoolRouter from "./routes/school.routes.js";
+import accountRouter from "./routes/account.routes.js";
+import adminRouter from "./routes/admin.routes.js";
+import teacherRouter from "./routes/teacher.routes.js";
+import parentRouter from "./routes/parent.routes.js";
+import studentRouter from "./routes/student.routes.js";
 
 const allowedOrigins = [
   process.env.FRONTEND_URL,
@@ -29,20 +26,22 @@ const allowedOrigins = [
 const app: express.Application = express();
 const server = createServer(app);
 
-// ─── Graceful Shutdown ───────────────────────────────────────────────────────
-async function gracefulShutdown() {
-  console.log("[App] Shutting down gracefully...");
-
-  server.close(() => {
-    console.log("[App] Server closed");
-    process.exit(0);
-  });
-}
-
-process.on("SIGTERM", gracefulShutdown);
-process.on("SIGINT", gracefulShutdown);
-
 // Middleware
+app.use((req, res, next) => {
+  res.setHeader("X-Request-Id", randomUUID());
+  res.setHeader("Cache-Control", "no-store");
+  const origin = req.get("origin");
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+    origin &&
+    !allowedOrigins.includes(origin)
+  ) {
+    res.status(403).json({ status: "fail", message: "Origin not allowed" });
+    return;
+  }
+  next();
+});
+
 app.use(
   cors({
     origin(origin, callback) {
@@ -52,10 +51,16 @@ app.use(
     },
     credentials: true,
     methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+    allowedHeaders: [
+      "Content-Type",
+      "X-CSRF-Token",
+      "Idempotency-Key",
+      "X-Account-Token",
+    ],
   }),
 );
 
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
 app.use("/api", express.json({ limit: "100kb" }));
@@ -63,8 +68,7 @@ app.use("/api", compression());
 app.use("/api", cookieParser());
 app.use("/api", express.urlencoded({ extended: false, limit: "100kb" }));
 app.use("/api", helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
-app.use("/api", limiter);
-// Dashboard polling has its own budget and cannot exhaust the mutation budget.
+
 app.use(
   "/api",
   rateLimit({
@@ -75,6 +79,7 @@ app.use(
     legacyHeaders: false,
   }),
 );
+
 app.use((req, res, next) => {
   req.body = sanitize(req.body);
   req.params = sanitize(req.params);
@@ -85,6 +90,12 @@ app.use("/api", csrfProtection);
 
 // Define API routes
 app.use("/api/auth", authRouter);
+app.use("/api/admin", adminRouter);
+app.use("/api/account", accountRouter);
+app.use("/api/teacher", teacherRouter);
+app.use("/api/parent", parentRouter);
+app.use("/api/student", studentRouter);
+app.use("/api/school", schoolRouter);
 
 export { server };
 export default app;
