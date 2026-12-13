@@ -10,7 +10,6 @@
     "start": "node dist/index.js",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "create:superadmin": "tsx src/scripts/create-super-admin.ts",
     "verify": "pnpm lint && pnpm typecheck && pnpm build && pnpm test",
     "format": "prettier --write src test"
   },

@@ -23,6 +23,13 @@ import type { PrincipalType } from "../helpers/jwtHelper.js";
 
 export interface AccountRecord {
   _id: Types.ObjectId;
+  adminID?: string;
+  teacherID?: string;
+  parentID?: string;
+  StudentID?: string;
+  customId?: string;
+  studentID?: string;
+  admissionYear?: number;
   firstName: string;
   lastName: string;
   email: string;

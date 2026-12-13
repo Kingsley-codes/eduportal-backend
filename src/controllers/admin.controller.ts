@@ -5,6 +5,7 @@ import { updateOwnProfile } from "../services/profile.service.js";
 import mongoose from "mongoose";
 import { EmailJob, StatusHistory } from "../models/platform.model.js";
 import AuditLog from "../models/audit.log.model.js";
+import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import {
   check,
   email,
@@ -47,7 +48,7 @@ export const listStaff: RequestHandler = async (req, res) => {
   const [items, total] = await Promise.all([
     Model.find(filter)
       .select(
-        "firstName lastName email phone role status createdAt updatedAt __v",
+        `${accountIdFields[category]} customId firstName lastName email phone role status createdAt updatedAt __v`,
       )
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * 20)
@@ -57,13 +58,18 @@ export const listStaff: RequestHandler = async (req, res) => {
   ]);
   res.json({
     status: "success",
-    data: { items, total, page, pageSize: 20 },
+    data: {
+      items: items.map((account) => exposeAccountId(account, category)),
+      total,
+      page,
+      pageSize: 20,
+    },
   });
 };
 
 export const inviteStaff: RequestHandler = async (req, res) => {
   fields(req.body, ["category", "firstName", "lastName", "email", "role"]);
-  const { category } = req.body;
+  const category: unknown = req.body.category;
   check(
     category === "admin" || category === "teacher",
     "Choose teacher or administrator",
@@ -74,6 +80,8 @@ export const inviteStaff: RequestHandler = async (req, res) => {
   );
   requireEmailConfiguration();
   let id = "";
+  const idField = accountIdFields[category];
+  let staffID: string | undefined;
   await mongoose.connection.transaction(async (session) => {
     await lockStaffAdministration(req.admin!, session);
     const Model = modelFor(category);
@@ -91,6 +99,7 @@ export const inviteStaff: RequestHandler = async (req, res) => {
     );
     check(account, "Unable to create staff account", 500);
     id = account._id.toString();
+    staffID = account[idField];
     await queueAccountLink(account, category, "invite", req.admin!, session);
     await StatusHistory.create(
       [
@@ -107,7 +116,7 @@ export const inviteStaff: RequestHandler = async (req, res) => {
   });
   res.status(201).json({
     status: "success",
-    data: { id },
+    data: { id, [idField]: staffID },
     message: "Account created. Invitation queued for Gmail delivery.",
   });
 };
@@ -117,7 +126,7 @@ export const staffDetail: RequestHandler = async (req, res) => {
   const account = await modelFor(category)
     .findById(req.params.id)
     .select(
-      "firstName lastName email phone role status createdAt updatedAt __v",
+      `${accountIdFields[category]} customId firstName lastName email phone role status createdAt updatedAt __v`,
     )
     .lean();
   check(account, "Staff account not found", 404);
@@ -133,7 +142,7 @@ export const staffDetail: RequestHandler = async (req, res) => {
   ]);
   res.json({
     status: "success",
-    data: { account, history, delivery },
+    data: { account: exposeAccountId(account, category), history, delivery },
   });
 };
 

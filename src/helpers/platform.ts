@@ -14,6 +14,7 @@ export class HttpError extends Error {
     super(message);
   }
 }
+
 export function check(
   condition: unknown,
   message: string,
@@ -21,6 +22,7 @@ export function check(
 ): asserts condition {
   if (!condition) throw new HttpError(status, message);
 }
+
 export const hashToken = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export const newToken = () => randomBytes(32).toString("hex");

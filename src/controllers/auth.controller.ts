@@ -1,5 +1,6 @@
 import type { CookieOptions, Request, RequestHandler } from "express";
 import bcrypt from "bcrypt";
+import { exposeAccountId } from "../helpers/accountId.js";
 import AuditLog from "../models/audit.log.model.js";
 import { authAccountStores } from "../helpers/authAccountHelper.js";
 import {
@@ -19,9 +20,9 @@ type AuthAccount = NonNullable<Awaited<ReturnType<
   (typeof authAccountStores)[PrincipalType]["findById"]
 >>>;
 
-function publicAccount(account: AuthAccount) {
+function publicAccount(account: AuthAccount, category: PrincipalType) {
   const { password: _password, sessionVersion: _sessionVersion, ...data } = account.toObject();
-  return data;
+  return exposeAccountId(data, category);
 }
 
 function authCookieOptions(req: Request, path = "/"): CookieOptions {
@@ -128,7 +129,7 @@ function createAuthHandlers(principal: PrincipalType) {
         res.status(404).json({ status: "fail", message: "Account not found" });
         return;
       }
-      res.status(200).json({ status: "success", data: publicAccount(account) });
+      res.status(200).json({ status: "success", data: publicAccount(account, principal) });
     } catch (error) {
       next(error);
     }
@@ -178,7 +179,7 @@ function createAuthHandlers(principal: PrincipalType) {
         maxAge: 24 * 60 * 60 * 1000,
       });
       setCsrfToken(req, res);
-      res.status(200).json({ status: "success", data: { [principal]: publicAccount(account) } });
+      res.status(200).json({ status: "success", data: { [principal]: publicAccount(account, principal) } });
     } catch (error) {
       next(error);
     }

@@ -1,6 +1,11 @@
 import validator from "validator";
 import { Schema, model, InferSchemaType, HydratedDocument } from "mongoose";
 import bcrypt from "bcrypt";
+import {
+  accountIdField,
+  newStudentId,
+  studentIdYear,
+} from "../helpers/accountId.js";
 
 const ContactSchema = new Schema({
   phone: {
@@ -37,6 +42,14 @@ const ContactSchema = new Schema({
 
 const studentSchema = new Schema(
   {
+    StudentID: accountIdField("student"),
+    admissionYear: {
+      type: Number,
+      min: 1000,
+      max: 9999,
+      validate: Number.isInteger,
+      immutable: true,
+    },
     firstName: {
       type: String,
       required: true,
@@ -110,6 +123,18 @@ const studentSchema = new Schema(
     timestamps: true,
   },
 );
+
+studentSchema.pre("validate", function () {
+  if (!this.isNew) return;
+  const legacyYear = studentIdYear(this.studentID);
+  this.admissionYear ??=
+    studentIdYear(this.StudentID) ?? legacyYear ?? new Date().getFullYear();
+  this.StudentID ??=
+    legacyYear === this.admissionYear
+      ? this.studentID
+      : newStudentId(this.admissionYear);
+  this.studentID ??= this.StudentID;
+});
 
 studentSchema.methods.comparePassword = async function (
   candidatePassword: string,

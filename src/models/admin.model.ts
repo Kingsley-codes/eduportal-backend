@@ -1,9 +1,11 @@
 import validator from "validator";
 import { Schema, model, InferSchemaType, HydratedDocument } from "mongoose";
 import bcrypt from "bcrypt";
+import { accountIdField, newAccountId } from "../helpers/accountId.js";
 
 const adminSchema = new Schema(
   {
+    adminID: accountIdField("admin"),
     firstName: {
       type: String,
       required: true,
@@ -69,6 +71,10 @@ const adminSchema = new Schema(
   },
   { timestamps: true },
 );
+
+adminSchema.pre("validate", function () {
+  if (this.isNew) this.adminID ??= newAccountId("admin");
+});
 
 adminSchema.methods.comparePassword = async function (enteredPassword: string) {
   return await bcrypt.compare(enteredPassword, this.password);

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { after, before, mock, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import app from "../src/app.js";
+import { accountIdFields } from "../src/helpers/accountId.js";
 import { categories, decrypt } from "../src/helpers/platform.js";
 import { signAccessToken } from "../src/helpers/jwtHelper.js";
 import { modelFor } from "../src/services/accounts.service.js";
@@ -14,6 +17,12 @@ let replica: MongoMemoryReplSet;
 const server = app.listen(0, "127.0.0.1");
 let base: string;
 const ids = new Map<string, mongoose.Types.ObjectId>();
+const customIdPatterns = {
+  admin: /^ADM-[A-Z0-9]{10}$/,
+  teacher: /^TCH-[A-Z0-9]{10}$/,
+  parent: /^PAR-[A-Z0-9]{10}$/,
+  student: /^EDP\/2026\/[A-Z0-9]{7}$/,
+};
 
 before(
   async () => {
@@ -45,7 +54,7 @@ before(
               class: "JSS1",
               password: "synthetic-test-password",
               dateOfBirth: new Date("2012-01-01"),
-              studentID: "ROUTE-001",
+              admissionYear: 2026,
               contact: {
                 name: "Guardian",
                 phone: "+2348012345678",
@@ -106,6 +115,16 @@ test("public school and all four role profiles use the current mounts and preser
     assert.equal(response.status, 200, await response.text());
     const account = await modelFor(category).findById(ids.get(category));
     assert.equal(account!.firstName, body.firstName);
+    const field = accountIdFields[category];
+    assert.match(account![field]!, customIdPatterns[category]);
+    if (category === "student") {
+      assert.equal(account!.studentID, account!.StudentID);
+    }
+    const profile = await request(`/auth/${category}/me`, category);
+    assert.equal(profile.status, 200);
+    const { data: profileData } = await profile.json();
+    assert.equal(profileData[field], account![field]);
+    assert.equal("customId" in profileData, false);
     const secondUpdate = await request(path, category, "PATCH", {
       lastName: "Changed again",
     });
@@ -113,6 +132,7 @@ test("public school and all four role profiles use the current mounts and preser
     const updatedAccount = await modelFor(category).findById(ids.get(category));
     assert.equal(updatedAccount!.firstName, body.firstName);
     assert.equal(updatedAccount!.lastName, "Changed again");
+    assert.equal(updatedAccount![field], account![field]);
     assert.equal(
       await AuditLog.countDocuments({
         targetId: account!._id,
@@ -135,8 +155,11 @@ test("admin actions preserve staff permissions and shared account setup", async 
     role: "records",
   });
   assert.equal(invited.status, 201, await invited.clone().text());
-  const id = (await invited.json()).data.id;
-  assert.equal((await request(`/admin/staff/admin/${id}`)).status, 200);
+  const { id, adminID } = (await invited.json()).data;
+  assert.match(adminID, customIdPatterns.admin);
+  const detail = await request(`/admin/staff/admin/${id}`);
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json()).data.account.adminID, adminID);
   const job = await EmailJob.findOne({ accountId: id }).select(
     "+encryptedBody",
   );
@@ -219,4 +242,69 @@ test("admin actions preserve staff permissions and shared account setup", async 
   assert.equal((await request("/admin/teachers/directory")).status, 200);
   assert.equal((await request("/admin/staff")).status, 403);
   assert.equal((await request(`/admin/staff/admin/${id}/photo`)).status, 403);
+});
+
+test("migrates previously issued IDs and backfills missing IDs", async () => {
+  const previouslyIssued = {
+    admin: "ADM-A1B2C3D4E5",
+    student: "EDP/2026/SUB54WD",
+    parent: undefined,
+    teacher: undefined,
+  };
+  const existingAccounts = await Promise.all(
+    categories.map(async (category) => {
+      const model = modelFor(category);
+      const { insertedId } = await model.collection.insertOne({
+        email: `legacy-${category}@example.test`,
+        createdAt: new Date("2026-09-01"),
+        ...(previouslyIssued[category] && {
+          customId: previouslyIssued[category],
+        }),
+        ...(category === "student" && { studentID: "LEGACY-001" }),
+      });
+      return { category, model, insertedId };
+    }),
+  );
+
+  const student = existingAccounts.find(
+    ({ category }) => category === "student",
+  )!;
+  await student.model.collection.updateOne(
+    { _id: student.insertedId },
+    { $set: { status: "active", sessionVersion: 0 } },
+  );
+  ids.set("student", student.insertedId);
+  const profile = await request("/auth/student/me", "student");
+  assert.equal(profile.status, 200);
+  const { data: profileData } = await profile.json();
+  assert.equal(profileData.StudentID, previouslyIssued.student);
+  assert.equal("customId" in profileData, false);
+
+  const runBackfill = () =>
+    promisify(execFile)(
+      process.execPath,
+      ["--import", "tsx", "src/scripts/backfill-account-ids.ts"],
+      {
+        env: {
+          ...process.env,
+          MONGODB_URI: replica.getUri("user_routes_test"),
+        },
+        timeout: 30000,
+      },
+    );
+  await runBackfill();
+  const rerun = await runBackfill();
+  for (const { category, model, insertedId } of existingAccounts) {
+    const account = await model.findById(insertedId).lean().orFail();
+    const accountID = account[accountIdFields[category]];
+    assert.match(accountID!, customIdPatterns[category]);
+    if (previouslyIssued[category])
+      assert.equal(accountID, previouslyIssued[category]);
+    assert.equal("customId" in account, false);
+    if (category === "student") {
+      assert.equal(account.studentID, "LEGACY-001");
+      assert.equal(account.admissionYear, 2026);
+    }
+    assert.ok(rerun.stdout.includes(`${category}: assigned 0 custom IDs`));
+  }
 });
