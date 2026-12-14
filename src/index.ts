@@ -1,7 +1,6 @@
 import "dotenv/config";
-import app, { server } from "./app.js";
+import { server } from "./app.js";
 import mongoose from "mongoose";
-import type { Request, Response } from "express";
 import { deliverNextEmail } from "./services/email.service.js";
 
 const PORT = process.env.PORT || 4000;
@@ -19,25 +18,6 @@ try {
   console.error("Application initialization error:", error);
   process.exit(1);
 }
-
-// Define a simple route for testing
-app.get("/api", (req: Request, res: Response) => {
-  res.json({ message: "Hello from Express API!" });
-});
-
-app.use((err: any, req: any, res: any, _next: any) => {
-  console.error("Unhandled request error", {
-    method: req.method,
-    path: req.originalUrl,
-    name: err?.name,
-  });
-  const status = err?.type === "entity.too.large" ? 413 : 500;
-  res.status(status).json({
-    status: "error",
-    message:
-      status === 413 ? "Request body is too large" : "Internal Server Error",
-  });
-});
 
 let shuttingDown = false;
 let emailWorkerTimer: ReturnType<typeof setTimeout> | undefined;

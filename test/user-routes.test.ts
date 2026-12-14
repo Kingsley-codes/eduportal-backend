@@ -41,7 +41,21 @@ before(
     await Promise.all(
       Object.values(mongoose.models).map((model) => model.init()),
     );
-    await School.create({ _id: "school", name: "Route Test School" });
+    const provisionSchool = (name: string) =>
+      promisify(execFile)(
+        process.execPath,
+        ["--import", "tsx", "src/scripts/provision-school.ts"],
+        {
+          env: {
+            ...process.env,
+            MONGODB_URI: replica.getUri("user_routes_test"),
+            SCHOOL_NAME: name,
+          },
+          timeout: 30000,
+        },
+      );
+    await provisionSchool("Route Test School");
+    await provisionSchool("Replacement Name");
     for (const category of categories) {
       const account = await modelFor(category).create({
         firstName: category,
@@ -242,6 +256,25 @@ test("admin actions preserve staff permissions and shared account setup", async 
   assert.equal((await request("/admin/teachers/directory")).status, 200);
   assert.equal((await request("/admin/staff")).status, 403);
   assert.equal((await request(`/admin/staff/admin/${id}/photo`)).status, 403);
+});
+
+test("teacher invitations explain when the school is unprovisioned", async () => {
+  await modelFor("admin").updateOne(
+    { _id: ids.get("admin") },
+    { role: "superadmin" },
+  );
+  await School.deleteOne({ _id: "school" });
+  const response = await request("/admin/staff", "admin", "POST", {
+    category: "teacher",
+    firstName: "Unprovisioned",
+    lastName: "Teacher",
+    email: "unprovisioned@example.test",
+  });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), {
+    status: "fail",
+    message: "Provision the school first",
+  });
 });
 
 test("migrates previously issued IDs and backfills missing IDs", async () => {

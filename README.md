@@ -10,7 +10,7 @@ Requires Node.js 22+, pnpm 12.28.0, and a MongoDB replica set. Use a dedicated d
 2. Copy `.env.example` to `.env`; keep your existing values if already configured.
 3. Generate a JWT secret and a separate email encryption key with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Put the generated values in `JWT_SECRET` and `EMAIL_ENCRYPTION_KEY`, respectively.
 4. Set `MONGODB_URI` to a local replica set or a dedicated development database on Atlas.
-5. For a fresh database, use the [one-time school and Super Admin setup](RENDER_DEPLOYMENT.md#5-initialize-a-fresh-production-database) with your development database URI.
+5. Set `SCHOOL_NAME` in `.env` and run `pnpm provision:school` to create the school record in the configured database. Rerunning the command preserves existing school settings. Staff invitations also require an active Super Admin.
 6. Run `pnpm dev`.
 7. In `../eduportal`, follow its README, then open `http://localhost:3000`. Admin login is directly accessible at `/admin/login`; it is absent from the public homepage.
 

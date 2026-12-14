@@ -39,4 +39,5 @@ next-env.d.ts
 
 *-results.log
 /docs
-/scripts
+scripts/
+test/

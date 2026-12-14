@@ -1,4 +1,4 @@
-import express, { NextFunction } from "express";
+import express, { type ErrorRequestHandler } from "express";
 import compression from "compression";
 import "dotenv/config";
 import helmet from "helmet";
@@ -16,6 +16,7 @@ import adminRouter from "./routes/admin.routes.js";
 import teacherRouter from "./routes/teacher.routes.js";
 import parentRouter from "./routes/parent.routes.js";
 import studentRouter from "./routes/student.routes.js";
+import { HttpError } from "./helpers/platform.js";
 
 const allowedOrigins = [
   process.env.FRONTEND_URL,
@@ -96,6 +97,39 @@ app.use("/api/teacher", teacherRouter);
 app.use("/api/parent", parentRouter);
 app.use("/api/student", studentRouter);
 app.use("/api/school", schoolRouter);
+
+app.get("/api", (_req, res) => {
+  res.json({ message: "Hello from Express API!" });
+});
+
+const handleRequestError: ErrorRequestHandler = (error, req, res, next) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  if (error instanceof HttpError) {
+    res.status(error.statusCode).json({
+      status: error.statusCode < 500 ? "fail" : "error",
+      message: error.message,
+    });
+    return;
+  }
+  if (error?.type === "entity.too.large") {
+    res
+      .status(413)
+      .json({ status: "error", message: "Request body is too large" });
+    return;
+  }
+  console.error("Unhandled request error", {
+    method: req.method,
+    path: req.path,
+    requestId: res.getHeader("X-Request-Id"),
+    name: error?.name,
+    code: error?.code,
+  });
+  res.status(500).json({ status: "error", message: "Internal Server Error" });
+};
+app.use(handleRequestError);
 
 export { server };
 export default app;
