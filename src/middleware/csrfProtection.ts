@@ -1,5 +1,11 @@
 import crypto from "crypto";
-import type { CookieOptions, NextFunction, Request, Response } from "express";
+import type {
+  CookieOptions,
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+} from "express";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const CSRF_COOKIE = "csrf_token";
@@ -19,12 +25,25 @@ export function csrfCookieOptions(req: Request): CookieOptions {
   };
 }
 
-export function setCsrfToken(req: Request, res: Response): void {
-  res.cookie(CSRF_COOKIE, crypto.randomBytes(32).toString("hex"), {
+export function setCsrfToken(req: Request, res: Response): string {
+  const token = crypto.randomBytes(32).toString("hex");
+  res.cookie(CSRF_COOKIE, token, {
     ...csrfCookieOptions(req),
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
+  return token;
 }
+
+export const getCsrfToken: RequestHandler = (req, res) => {
+  const cookie = req.cookies?.[CSRF_COOKIE];
+  const token =
+    typeof cookie === "string" && /^[a-f0-9]{64}$/.test(cookie)
+      ? cookie
+      : setCsrfToken(req, res);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader(CSRF_HEADER, token);
+  res.status(204).end();
+};
 
 /** Protects cookie-authenticated state changes with a double-submit token. */
 export function csrfProtection(
@@ -52,13 +71,24 @@ export function csrfProtection(
 
   const cookieToken = req.cookies?.[CSRF_COOKIE];
   const headerToken = req.get(CSRF_HEADER);
+  const cookieBytes =
+    typeof cookieToken === "string"
+      ? Buffer.from(cookieToken)
+      : Buffer.alloc(0);
+  const headerBytes =
+    typeof headerToken === "string"
+      ? Buffer.from(headerToken)
+      : Buffer.alloc(0);
   if (
-    typeof cookieToken !== "string" ||
-    typeof headerToken !== "string" ||
-    cookieToken.length !== headerToken.length ||
-    !crypto.timingSafeEqual(Buffer.from(cookieToken), Buffer.from(headerToken))
+    !cookieBytes.length ||
+    cookieBytes.length !== headerBytes.length ||
+    !crypto.timingSafeEqual(cookieBytes, headerBytes)
   ) {
-    res.status(403).json({ status: "fail", message: "Invalid CSRF token" });
+    res.status(403).json({
+      status: "fail",
+      code: "INVALID_CSRF_TOKEN",
+      message: "Invalid CSRF token",
+    });
     return;
   }
 

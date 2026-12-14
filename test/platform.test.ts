@@ -202,6 +202,43 @@ test("non-super admins and anonymous users cannot create or read staff", async (
     401,
   );
 });
+test("An admin can recover a missing CSRF cookie and resend an invitation", async () => {
+  const invited = await request("/api/admin/staff", "POST", {
+    category: "teacher",
+    firstName: "New",
+    lastName: "Teacher",
+    email: "invite@example.test",
+  });
+  assert.equal(invited.status, 201);
+  const { id } = (await invited.json()).data;
+  const path = `/api/admin/staff/teacher/${id}/invite`;
+  const cookie = adminCookie.split(";")[0]!;
+  const rejected = await request(path, "POST", {}, cookie);
+  assert.equal(rejected.status, 403);
+  assert.equal((await rejected.json()).code, "INVALID_CSRF_TOKEN");
+  assert.equal(await EmailJob.countDocuments({ accountId: id }), 1);
+
+  const endpoint = "/api/auth/admin/csrf";
+  assert.equal((await request(endpoint, "GET", undefined, "")).status, 401);
+  const recovery = await request(endpoint, "GET", undefined, cookie);
+  assert.equal(recovery.status, 204);
+  const token = recovery.headers.get("x-csrf-token");
+  assert.ok(token);
+  assert.match(
+    recovery.headers.get("set-cookie") ?? "",
+    new RegExp(`^csrf_token=${token};`),
+  );
+  const resent = await request(
+    path,
+    "POST",
+    {},
+    `${cookie}; csrf_token=${token}`,
+    { "x-csrf-token": token },
+  );
+  assert.equal(resent.status, 202, await resent.text());
+  assert.equal(await EmailJob.countDocuments({ accountId: id }), 2);
+});
+
 test("CSRF, foreign origin, unexpected fields and invalid ID are rejected", async () => {
   assert.equal(
     (
@@ -642,7 +679,42 @@ test("abandoned private photo cleanup is durable and retries failed deletes", as
   }
 });
 
-test("Records directory contains names only and cannot retrieve private staff photos", async () => {
+test("Staff details include signed photo URLs and the staff list can filter resigned teachers", async () => {
+  Object.assign(process.env, {
+    CLOUDINARY_CLOUD_NAME: "synthetic",
+    CLOUDINARY_API_KEY: "synthetic",
+    CLOUDINARY_API_SECRET: "synthetic",
+  });
+  const teacher = await Teacher.create({
+    firstName: "Former",
+    lastName: "Teacher",
+    email: "former@example.test",
+    status: "resigned",
+    profilePhoto: { publicId: "staff/former", format: "jpg" },
+  });
+  const path = `/api/admin/staff/teacher/${teacher._id}`;
+  const detail = await request(path);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.headers.get("cache-control"), "private, no-store");
+  const { account, photoUrl } = (await detail.json()).data;
+  assert.equal(account.profilePhoto, undefined);
+  const url = new URL(photoUrl);
+  assert.equal(url.origin, "https://api.cloudinary.com");
+  assert.equal(url.searchParams.get("type"), "authenticated");
+  assert.ok(url.searchParams.get("signature"));
+  assert.equal((await request(path + "/photo")).status, 404);
+
+  const adminDetail = await request(`/api/admin/staff/admin/${adminId}`);
+  assert.equal((await adminDetail.json()).data.photoUrl, null);
+
+  const list = await request("/api/admin/staff?category=teacher&status=resigned");
+  assert.equal(list.status, 200);
+  const { items, total } = (await list.json()).data;
+  assert.equal(total, 1);
+  assert.equal(items[0]._id, teacher.id);
+});
+
+test("Records directory contains names only and records admins cannot access staff details", async () => {
   await Teacher.create({
     firstName: "Directory",
     lastName: "Teacher",
@@ -651,7 +723,7 @@ test("Records directory contains names only and cannot retrieve private staff ph
     phone: "+2348012345678",
   });
   await Admin.updateOne({ _id: adminId }, { role: "records" });
-  const response = await request("/api/v1/teachers/directory");
+  const response = await request("/api/admin/teachers/directory");
   assert.equal(response.status, 200);
   const data = (await response.json()).data;
   assert.equal(data.total, 1);
@@ -661,7 +733,7 @@ test("Records directory contains names only and cannot retrieve private staff ph
     "lastName",
   ]);
   assert.equal(
-    (await request("/api/v1/staff/admin/" + adminId + "/photo")).status,
+    (await request("/api/admin/staff/admin/" + adminId)).status,
     403,
   );
 });

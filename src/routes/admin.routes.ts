@@ -10,7 +10,6 @@ import {
   listStaff,
   inviteStaff,
   staffDetail,
-  staffPhoto,
   updateStaff,
   resendInvitation,
   requestPasswordReset,
@@ -19,11 +18,17 @@ import {
 
 const router: Router = Router();
 
-// Lets a signed-in administrator update their own name or phone number.
-router.patch("/profile/admin", adminAuthenticate, updateProfile);
-
+/* Middleware */
 // Staff administration is restricted to Super Admins.
 router.use("/staff", adminAuthenticate, requireRole(["superadmin"]));
+
+// Checks the staff category and account ID before handling staff-specific requests.
+router.use("/staff/:category/:id", validateStaffParams);
+
+/* Routes */
+
+// Lets a signed-in administrator update their own name or phone number.
+router.patch("/profile/admin", adminAuthenticate, updateProfile);
 
 // Lists teacher or administrator accounts with pagination, search, and status filters.
 router.get("/staff", listStaff);
@@ -31,14 +36,8 @@ router.get("/staff", listStaff);
 // Creates a pending staff account and queues an invitation email.
 router.post("/staff", inviteStaff);
 
-// Checks the staff category and account ID before handling staff-specific requests.
-router.use("/staff/:category/:id", validateStaffParams);
-
-// Returns a staff account, its status history, and the latest email delivery status.
+// Returns staff details, including a signed photo URL when a photo exists.
 router.get("/staff/:category/:id", staffDetail);
-
-// Serves the staff member's private profile photo as an image response.
-router.get("/staff/:category/:id/photo", staffPhoto);
 
 // Updates staff profile fields, role, or status and revokes existing sessions.
 router.patch("/staff/:category/:id", updateStaff);

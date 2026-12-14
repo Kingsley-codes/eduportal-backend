@@ -18,7 +18,7 @@ const teacherSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["active", "pending", "suspended", "expelled"],
+      enum: ["active", "pending", "suspended", "expelled", "resigned"],
       default: "pending",
     },
     email: {

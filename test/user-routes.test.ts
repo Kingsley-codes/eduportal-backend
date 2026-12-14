@@ -255,7 +255,7 @@ test("admin actions preserve staff permissions and shared account setup", async 
   );
   assert.equal((await request("/admin/teachers/directory")).status, 200);
   assert.equal((await request("/admin/staff")).status, 403);
-  assert.equal((await request(`/admin/staff/admin/${id}/photo`)).status, 403);
+  assert.equal((await request(`/admin/staff/admin/${id}`)).status, 403);
 });
 
 test("teacher invitations explain when the school is unprovisioned", async () => {

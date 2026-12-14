@@ -24,6 +24,7 @@ import {
   parentAuthenticate,
 } from "../middleware/authenticationMiddleware.js";
 import { loginLimiter } from "../middleware/rateLimit.js";
+import { getCsrfToken } from "../middleware/csrfProtection.js";
 
 const authRouter: Router = Router();
 
@@ -32,6 +33,7 @@ authRouter.post("/admin/login", loginLimiter, adminLogin);
 authRouter.post("/admin/logout", adminAuthenticate, adminLogout);
 authRouter.post("/admin/refresh", AdminRefreshToken);
 authRouter.get("/admin/me", adminAuthenticate, adminWhoami);
+authRouter.get("/admin/csrf", adminAuthenticate, getCsrfToken);
 
 authRouter.post("/student/login", loginLimiter, studentLogin);
 authRouter.post("/student/logout", studentAuthenticate, studentLogout);

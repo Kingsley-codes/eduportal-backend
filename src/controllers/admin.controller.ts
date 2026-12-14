@@ -28,7 +28,7 @@ export const listStaff: RequestHandler = async (req, res) => {
   const filter: Record<string, unknown> = {};
   if (req.query.status) {
     check(
-      ["active", "pending", "suspended", "expelled"].includes(
+      ["active", "pending", "suspended", "expelled", "resigned"].includes(
         String(req.query.status),
       ),
       "Invalid status",
@@ -126,7 +126,7 @@ export const staffDetail: RequestHandler = async (req, res) => {
   const account = await modelFor(category)
     .findById(req.params.id)
     .select(
-      `${accountIdFields[category]} customId firstName lastName email phone role status createdAt updatedAt __v`,
+      `${accountIdFields[category]} customId firstName lastName email phone role status createdAt updatedAt __v profilePhoto.publicId profilePhoto.format`,
     )
     .lean();
   check(account, "Staff account not found", 404);
@@ -140,9 +140,29 @@ export const staffDetail: RequestHandler = async (req, res) => {
       .select("status error createdAt")
       .lean(),
   ]);
+  const { profilePhoto, ...accountData } = account;
+  let photoUrl: string | null = null;
+  if (profilePhoto?.publicId) {
+    configurePrivateMedia();
+    photoUrl = cloudinary.utils.private_download_url(
+      profilePhoto.publicId,
+      profilePhoto.format ?? "jpg",
+      {
+        type: "authenticated",
+        resource_type: "image",
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      },
+    );
+  }
+  res.setHeader("Cache-Control", "private, no-store");
   res.json({
     status: "success",
-    data: { account: exposeAccountId(account, category), history, delivery },
+    data: {
+      account: exposeAccountId(accountData, category),
+      photoUrl,
+      history,
+      delivery,
+    },
   });
 };
 
@@ -291,31 +311,6 @@ export const teacherDirectory: RequestHandler = async (req, res) => {
     Model.countDocuments({ status: "active" }),
   ]);
   res.json({ status: "success", data: { items, total, page, pageSize: 50 } });
-};
-
-export const staffPhoto: RequestHandler = async (req, res) => {
-  const category = req.params.category as "admin" | "teacher";
-  const account = await modelFor(category).findById(req.params.id);
-  check(account?.profilePhoto?.publicId, "Photo not found", 404);
-  configurePrivateMedia();
-  const url = cloudinary.utils.private_download_url(
-    account.profilePhoto.publicId,
-    account.profilePhoto.format ?? "jpg",
-    {
-      type: "authenticated",
-      resource_type: "image",
-      expires_at: Math.floor(Date.now() / 1000) + 60,
-    },
-  );
-  const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  check(response.ok, "Photo could not be retrieved", 503);
-  res.setHeader("Cache-Control", "private, no-store");
-  res.setHeader(
-    "Content-Type",
-    response.headers.get("content-type") ?? "image/jpeg",
-  );
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.send(Buffer.from(await response.arrayBuffer()));
 };
 
 export const requestPasswordReset: RequestHandler = async (req, res) => {

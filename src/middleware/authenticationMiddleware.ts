@@ -6,7 +6,8 @@ import Teacher from "../models/teacher.model.js";
 import Parent from "../models/parent.model.js";
 import type { Types } from "mongoose";
 
-export type AccountStatus = "active" | "pending" | "suspended" | "expelled";
+export type AccountStatus =
+  "active" | "pending" | "suspended" | "expelled" | "resigned";
 
 export interface AccountAccess {
   status: AccountStatus;
