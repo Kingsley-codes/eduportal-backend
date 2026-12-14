@@ -1,6 +1,8 @@
 import { EmailJob } from "../models/platform.model.js";
 import { check, decrypt } from "../helpers/platform.js";
 
+class GmailError extends Error {}
+
 export function requireEmailConfiguration() {
   for (const key of [
     "GMAIL_CLIENT_ID",
@@ -38,9 +40,20 @@ export async function sendGmail(to: string, subject: string, body: string) {
       grant_type: "refresh_token",
     }),
   });
-  if (!oauth.ok) throw new Error("Gmail authorization failed");
+  if (!oauth.ok) {
+    const result = (await oauth.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    if (result?.error === "invalid_grant") {
+      throw new GmailError(
+        "Google rejected the Gmail refresh token (invalid_grant). Reauthorize the sending mailbox and update GMAIL_REFRESH_TOKEN.",
+      );
+    }
+    throw new GmailError(`Gmail authorization failed (HTTP ${oauth.status}).`);
+  }
   const token = (await oauth.json()) as { access_token?: string };
-  check(token.access_token, "Gmail authorization failed", 503);
+  if (!token.access_token)
+    throw new GmailError("Google did not return a Gmail access token.");
   const raw = Buffer.from(
     `From: ${process.env.GMAIL_SENDER}\r\nTo: ${to}\r\nSubject: ${subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${body}`,
   ).toString("base64url");
@@ -56,7 +69,8 @@ export async function sendGmail(to: string, subject: string, body: string) {
       body: JSON.stringify({ raw }),
     },
   );
-  if (!response.ok) throw new Error("Gmail delivery failed");
+  if (!response.ok)
+    throw new GmailError(`Gmail delivery failed (HTTP ${response.status}).`);
 }
 
 export async function deliverNextEmail() {
@@ -74,27 +88,31 @@ export async function deliverNextEmail() {
     { returnDocument: "after" },
   ).select("+encryptedBody");
   if (!job) return false;
+  const context = { jobId: job.id, attempt: job.attempts };
   try {
     await sendGmail(job.to, job.subject, decrypt(job.encryptedBody));
+  } catch (error) {
+    const reason =
+      error instanceof GmailError
+        ? error.message
+        : "Could not process the email. Check Gmail configuration and the email encryption key.";
+    console.error("[Email worker] Delivery failed.", { ...context, reason });
     await EmailJob.updateOne(
       { _id: job._id },
       {
-        $set: { status: "sent" },
-        $unset: { encryptedBody: 1, error: 1, leaseUntil: 1 },
-      },
-    );
-  } catch {
-    await EmailJob.updateOne(
-      { _id: job._id },
-      {
-        $set: {
-          status: "failed",
-          error:
-            "Gmail could not confirm delivery. Check configuration and resend.",
-        },
+        $set: { status: "failed", error: reason },
         $unset: { leaseUntil: 1 },
       },
     );
+    return true;
   }
+  await EmailJob.updateOne(
+    { _id: job._id },
+    {
+      $set: { status: "sent" },
+      $unset: { encryptedBody: 1, error: 1, leaseUntil: 1 },
+    },
+  );
+  console.log("[Email worker] Gmail accepted the email.", context);
   return true;
 }

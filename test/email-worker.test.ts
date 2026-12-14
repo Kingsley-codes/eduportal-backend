@@ -56,6 +56,9 @@ test(
           "The server should process the queued email: " + output,
         );
       }
+      assert.match(output, /\[Email worker\] Started/);
+      assert.match(output, /\[Email worker\] Delivery failed/);
+      assert.doesNotMatch(output, /worker@example\.test|invalid-test-body/);
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
         const exited = once(child, "exit");

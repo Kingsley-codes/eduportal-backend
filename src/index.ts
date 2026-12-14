@@ -22,6 +22,7 @@ try {
 let shuttingDown = false;
 let emailWorkerTimer: ReturnType<typeof setTimeout> | undefined;
 let emailWorkerRun: Promise<void> | undefined;
+const emailPollIntervalMs = 5000;
 
 function scheduleEmailWorker() {
   emailWorkerTimer = setTimeout(() => {
@@ -35,7 +36,7 @@ function scheduleEmailWorker() {
       .finally(() => {
         if (!shuttingDown) scheduleEmailWorker();
       });
-  }, 5000);
+  }, emailPollIntervalMs);
   emailWorkerTimer.unref();
 }
 
@@ -65,6 +66,9 @@ process.on("SIGINT", gracefulShutdown);
 // Use HTTP server (not app) to support WebSocket upgrades
 server.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
-  if (!shuttingDown) scheduleEmailWorker();
+  if (!shuttingDown) {
+    console.log("[Email worker] Started. Polling every 5 seconds.");
+    scheduleEmailWorker();
+  }
   // console.log(`WebSocket available at ws://localhost:${PORT}/ws/trades`);
 });
