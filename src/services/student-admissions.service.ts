@@ -78,8 +78,8 @@ export function applicationDetails(body: Record<string, unknown>) {
   );
   const gender = body.gender;
   check(
-    !gender || gender === "male" || gender === "female",
-    "Choose a supported gender option",
+    gender === "male" || gender === "female",
+    "Choose a gender option",
   );
   return {
     firstName: text(body.firstName, "First name"),
@@ -87,7 +87,7 @@ export function applicationDetails(body: Record<string, unknown>) {
     address: text(body.address, "Residential address", 300),
     phone: body.phone ? mobile(body.phone, "Student phone number") : "",
     dateOfBirth: birth ? new Date(birth) : null,
-    gender: gender || null,
+    gender,
     previousSchool: body.previousSchool
       ? text(body.previousSchool, "Previous school")
       : "",
