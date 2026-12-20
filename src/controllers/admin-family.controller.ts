@@ -7,8 +7,9 @@ import { ClassLevel, Department } from "../models/academics.model.js";
 import { writeAcademicContext } from "../services/academics.service.js";
 import { EmailJob, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
-import { check, email, fields, text } from "../helpers/platform.js";
+import { check, fields, text } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
+import { studentContacts } from "../services/student-contacts.service.js";
 import {
   escapeRegex,
   checkUniqueEmail,
@@ -34,19 +35,11 @@ function studentDetails(body: Record<string, unknown>) {
       dateOfBirth < new Date(),
     "Enter a valid date of birth",
   );
-  fields(body.contact, ["name", "phone", "address", "relationship", "email"]);
-  const contact = body.contact as Record<string, unknown>;
   return {
     address: text(body.address, "Student address", 300),
     ...(body.phone ? { phone: familyPhone(body.phone, "Student phone") } : {}),
     dateOfBirth,
-    contact: {
-      name: text(contact.name, "Guardian name"),
-      phone: familyPhone(contact.phone, "Guardian phone"),
-      address: text(contact.address, "Guardian address", 300),
-      relationship: text(contact.relationship, "Guardian relationship"),
-      ...(contact.email ? { email: email(contact.email) } : {}),
-    },
+    ...studentContacts(body),
   };
 }
 
@@ -141,6 +134,7 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
             "phone",
             "dateOfBirth",
             "contact",
+            "secondContact",
           ]
         : [...identityFields, "phone", "children"],
     );
@@ -289,7 +283,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const id = recordId(req.params.id);
     const extras =
       category === "student"
-        ? "class department dateOfBirth address contact studentID"
+        ? "class department dateOfBirth address contact secondContact studentID"
         : "children pendingChildren";
     const account = await modelFor(category)
       .findOne({

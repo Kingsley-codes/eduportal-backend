@@ -49,6 +49,16 @@ export async function sendGmail(to: string, subject: string, body: string) {
         "Google rejected the Gmail refresh token (invalid_grant). Reauthorize the sending mailbox and update GMAIL_REFRESH_TOKEN.",
       );
     }
+    if (result?.error === "deleted_client") {
+      throw new GmailError(
+        "The Google OAuth client was deleted (deleted_client). Restore it or configure an active client and reauthorize the sending mailbox.",
+      );
+    }
+    if (result?.error === "invalid_client" || oauth.status === 401) {
+      throw new GmailError(
+        "Google rejected the Gmail OAuth client. Check that GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET belong to the same active OAuth client.",
+      );
+    }
     throw new GmailError(`Gmail authorization failed (HTTP ${oauth.status}).`);
   }
   const token = (await oauth.json()) as { access_token?: string };

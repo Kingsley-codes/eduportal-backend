@@ -20,7 +20,6 @@ const ContactSchema = new Schema({
   },
   address: {
     type: String,
-    required: true,
     trim: true,
   },
   name: {
@@ -116,18 +115,9 @@ const studentSchema = new Schema(
       type: String,
       enum: ["male", "female"],
     },
-    contact: {
-      type: ContactSchema,
-      required: true,
-    },
+    contact: ContactSchema,
     secondContact: ContactSchema,
     previousSchool: String,
-    emergencyContact: {
-      name: String,
-      relationship: String,
-      phone: String,
-      email: String,
-    },
     guardians: [
       {
         type: Schema.Types.ObjectId,

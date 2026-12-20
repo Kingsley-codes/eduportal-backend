@@ -9,6 +9,13 @@ type Contact = {
   address?: string;
 };
 
+interface LegacyStudentContacts {
+  _id: Types.ObjectId;
+  contact?: Contact;
+  secondContact?: Contact;
+  emergencyContact?: Contact;
+}
+
 interface LegacyApplication {
   _id: Types.ObjectId;
   email: string;
@@ -19,7 +26,6 @@ interface LegacyApplication {
   dateOfBirth?: Date;
   gender?: string;
   previousSchool?: string;
-  guardians: Contact[];
   emergency: Contact;
   photo?: { publicId?: string; format?: string };
   passwordHash?: string;
@@ -53,6 +59,9 @@ export async function migrateStudentAdmissions() {
 
   const legacy =
     mongoose.connection.collection<LegacyApplication>("admissions");
+  const students = mongoose.connection.collection<LegacyStudentContacts>(
+    Student.collection.name,
+  );
   for await (const application of legacy.find()) {
     if (await Student.exists({ "admission._id": application._id })) continue;
 
@@ -80,6 +89,10 @@ export async function migrateStudentAdmissions() {
         throw new Error(
           `Pending application ${application._id} conflicts with an existing student`,
         );
+      const existing = await students.findOne(
+        { _id: student._id },
+        { projection: { emergencyContact: 1 } },
+      );
       const result = await Student.collection.updateOne(
         {
           _id: student._id,
@@ -88,7 +101,14 @@ export async function migrateStudentAdmissions() {
             { "admission._id": application._id },
           ],
         },
-        { $set: { admission } },
+        {
+          $set: {
+            admission,
+            ...(!existing?.emergencyContact && application.emergency
+              ? { emergencyContact: application.emergency }
+              : {}),
+          },
+        },
         { ignoreUndefined: true },
       );
       if (!result.matchedCount)
@@ -114,9 +134,7 @@ export async function migrateStudentAdmissions() {
           dateOfBirth: application.dateOfBirth,
           gender: application.gender,
           previousSchool: application.previousSchool,
-          contact: application.guardians[0],
-          secondContact: application.guardians[1],
-          emergencyContact: application.emergency,
+          contact: application.emergency,
           profilePhoto: application.photo,
           status: "pending",
           admission,
@@ -128,6 +146,40 @@ export async function migrateStudentAdmissions() {
         },
       },
       { upsert: true, ignoreUndefined: true },
+    );
+  }
+
+  const archive = mongoose.connection.collection("studentcontactarchives");
+  const legacyContacts = { emergencyContact: { $exists: true } };
+  for await (const student of students.find(legacyContacts, {
+    projection: { contact: 1, secondContact: 1, emergencyContact: 1 },
+  })) {
+    const { _id, contact, secondContact, emergencyContact } = student;
+    const canPromote =
+      emergencyContact?.name && emergencyContact.phone && emergencyContact.relationship;
+    // Preserve displaced contacts without turning old guardian details into account links.
+    if (
+      (canPromote && (contact || secondContact)) ||
+      (!canPromote && emergencyContact)
+    ) {
+      await archive.updateOne(
+        { _id },
+        {
+          $setOnInsert: canPromote
+            ? { contact, secondContact }
+            : { incompleteContact: emergencyContact },
+        },
+        { upsert: true, ignoreUndefined: true },
+      );
+    }
+    await students.updateOne(
+      { _id, ...legacyContacts },
+      canPromote
+        ? {
+            $set: { contact: emergencyContact },
+            $unset: { emergencyContact: "", secondContact: "" },
+          }
+        : { $unset: { emergencyContact: "" } },
     );
   }
 }
