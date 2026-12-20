@@ -30,7 +30,14 @@ function authCookieOptions(req: Request, path = "/"): CookieOptions {
   return { httpOnly: true, secure, sameSite: secure ? "none" : "lax", path };
 }
 
-function createAuthHandlers(principal: PrincipalType) {
+export interface AuthHandlers {
+  login: RequestHandler;
+  logout: RequestHandler;
+  whoami: RequestHandler;
+  refresh: RequestHandler;
+}
+
+export function createAuthHandlers(principal: PrincipalType): AuthHandlers {
   const store = authAccountStores[principal];
   const accessCookie = `${principal}_token`;
   // The browser can keep a separate refresh cookie for each category.
@@ -187,27 +194,3 @@ function createAuthHandlers(principal: PrincipalType) {
 
   return { login, logout, whoami, refresh };
 }
-
-const adminHandlers = createAuthHandlers("admin");
-export const adminLogin: RequestHandler = adminHandlers.login;
-export const adminLogout: RequestHandler = adminHandlers.logout;
-export const adminWhoami: RequestHandler = adminHandlers.whoami;
-export const AdminRefreshToken: RequestHandler = adminHandlers.refresh;
-
-const studentHandlers = createAuthHandlers("student");
-export const studentLogin: RequestHandler = studentHandlers.login;
-export const studentLogout: RequestHandler = studentHandlers.logout;
-export const studentWhoami: RequestHandler = studentHandlers.whoami;
-export const studentRefreshToken: RequestHandler = studentHandlers.refresh;
-
-const teacherHandlers = createAuthHandlers("teacher");
-export const teacherLogin: RequestHandler = teacherHandlers.login;
-export const teacherLogout: RequestHandler = teacherHandlers.logout;
-export const teacherWhoami: RequestHandler = teacherHandlers.whoami;
-export const teacherRefreshToken: RequestHandler = teacherHandlers.refresh;
-
-const parentHandlers = createAuthHandlers("parent");
-export const parentLogin: RequestHandler = parentHandlers.login;
-export const parentLogout: RequestHandler = parentHandlers.logout;
-export const parentWhoami: RequestHandler = parentHandlers.whoami;
-export const parentRefreshToken: RequestHandler = parentHandlers.refresh;

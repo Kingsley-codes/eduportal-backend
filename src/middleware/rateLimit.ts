@@ -30,3 +30,19 @@ export const registrationLimiter = rateLimit({
   legacyHeaders: false,
   message,
 });
+
+export const applicationStatusLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message,
+});
+
+export const childLookupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message,
+});

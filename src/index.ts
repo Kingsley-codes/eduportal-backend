@@ -2,6 +2,20 @@ import "dotenv/config";
 import { server } from "./app.js";
 import mongoose from "mongoose";
 import { deliverNextEmail } from "./services/email.service.js";
+import { cleanupNextPhoto } from "./services/media.service.js";
+import {
+  AcademicRevision,
+  AcademicSession,
+  ClassArm,
+  ClassLevel,
+  Department,
+  Enrollment,
+  SessionRollover,
+  Subject,
+  TeacherAssignment,
+} from "./models/academics.model.js";
+import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
+import { migrateStudentAdmissions } from "./services/student-admissions-migration.js";
 
 const PORT = process.env.PORT || 4000;
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -13,6 +27,22 @@ if (!MONGODB_URI) {
 // Connect to MongoDB Atlas
 try {
   await mongoose.connect(MONGODB_URI);
+  await Promise.all(
+    [
+      AcademicRevision,
+      AcademicSession,
+      ClassArm,
+      ClassLevel,
+      Department,
+      Enrollment,
+      SessionRollover,
+      Subject,
+      TeacherAssignment,
+      FeeAssessment,
+      FeeStructure,
+    ].map((model) => model.init()),
+  );
+  await migrateStudentAdmissions();
   console.log("MongoDB Connected Successfully");
 } catch (error) {
   console.error("Application initialization error:", error);
@@ -26,12 +56,19 @@ const emailPollIntervalMs = 5000;
 
 function scheduleEmailWorker() {
   emailWorkerTimer = setTimeout(() => {
-    emailWorkerRun = deliverNextEmail()
-      .then(() => undefined)
-      .catch(() => {
-        console.error(
-          "[Email worker] Queue processing failed; will try again in 5 seconds.",
-        );
+    emailWorkerRun = Promise.allSettled([
+      deliverNextEmail(),
+      cleanupNextPhoto(),
+    ])
+      .then(([email, media]) => {
+        if (email.status === "rejected")
+          console.error(
+            "[Email worker] Queue processing failed. Retrying in 5 seconds.",
+          );
+        if (media.status === "rejected")
+          console.error(
+            "[Media cleanup] Queue processing failed. Retrying in 5 seconds.",
+          );
       })
       .finally(() => {
         if (!shuttingDown) scheduleEmailWorker();

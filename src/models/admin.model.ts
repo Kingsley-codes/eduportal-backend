@@ -68,6 +68,7 @@ const adminSchema = new Schema(
       min: 0,
       validate: Number.isSafeInteger,
     },
+    administrationRevision: { type: Number, default: 0, select: false },
   },
   { timestamps: true },
 );

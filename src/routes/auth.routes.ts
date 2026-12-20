@@ -1,53 +1,40 @@
 import { Router } from "express";
-import {
-  adminLogin,
-  adminLogout,
-  AdminRefreshToken,
-  adminWhoami,
-  studentLogin,
-  studentLogout,
-  studentRefreshToken,
-  studentWhoami,
-  teacherLogin,
-  teacherLogout,
-  teacherRefreshToken,
-  teacherWhoami,
-  parentLogin,
-  parentLogout,
-  parentRefreshToken,
-  parentWhoami,
-} from "../controllers/auth.controller.js";
+import { auth as adminAuth } from "../controllers/admin.controller.js";
+import { auth as teacherAuth } from "../controllers/teacher.controller.js";
+import { auth as studentAuth } from "../controllers/student.controller.js";
+import { auth as parentAuth, registerParent } from "../controllers/parent.controller.js";
 import {
   adminAuthenticate,
   studentAuthenticate,
   teacherAuthenticate,
   parentAuthenticate,
 } from "../middleware/authenticationMiddleware.js";
-import { loginLimiter } from "../middleware/rateLimit.js";
+import { loginLimiter, registrationLimiter } from "../middleware/rateLimit.js";
 import { getCsrfToken } from "../middleware/csrfProtection.js";
 
 const authRouter: Router = Router();
 
 // Routes are mounted under /api/auth.
-authRouter.post("/admin/login", loginLimiter, adminLogin);
-authRouter.post("/admin/logout", adminAuthenticate, adminLogout);
-authRouter.post("/admin/refresh", AdminRefreshToken);
-authRouter.get("/admin/me", adminAuthenticate, adminWhoami);
+authRouter.post("/admin/login", loginLimiter, adminAuth.login);
+authRouter.post("/admin/logout", adminAuthenticate, adminAuth.logout);
+authRouter.post("/admin/refresh", adminAuth.refresh);
+authRouter.get("/admin/me", adminAuthenticate, adminAuth.whoami);
 authRouter.get("/admin/csrf", adminAuthenticate, getCsrfToken);
 
-authRouter.post("/student/login", loginLimiter, studentLogin);
-authRouter.post("/student/logout", studentAuthenticate, studentLogout);
-authRouter.post("/student/refresh", studentRefreshToken);
-authRouter.get("/student/me", studentAuthenticate, studentWhoami);
+authRouter.post("/student/login", loginLimiter, studentAuth.login);
+authRouter.post("/student/logout", studentAuthenticate, studentAuth.logout);
+authRouter.post("/student/refresh", studentAuth.refresh);
+authRouter.get("/student/me", studentAuthenticate, studentAuth.whoami);
 
-authRouter.post("/teacher/login", loginLimiter, teacherLogin);
-authRouter.post("/teacher/logout", teacherAuthenticate, teacherLogout);
-authRouter.post("/teacher/refresh", teacherRefreshToken);
-authRouter.get("/teacher/me", teacherAuthenticate, teacherWhoami);
+authRouter.post("/teacher/login", loginLimiter, teacherAuth.login);
+authRouter.post("/teacher/logout", teacherAuthenticate, teacherAuth.logout);
+authRouter.post("/teacher/refresh", teacherAuth.refresh);
+authRouter.get("/teacher/me", teacherAuthenticate, teacherAuth.whoami);
 
-authRouter.post("/parent/login", loginLimiter, parentLogin);
-authRouter.post("/parent/logout", parentAuthenticate, parentLogout);
-authRouter.post("/parent/refresh", parentRefreshToken);
-authRouter.get("/parent/me", parentAuthenticate, parentWhoami);
+authRouter.post("/parent/login", loginLimiter, parentAuth.login);
+authRouter.post("/parent/signup", registrationLimiter, registerParent);
+authRouter.post("/parent/logout", parentAuthenticate, parentAuth.logout);
+authRouter.post("/parent/refresh", parentAuth.refresh);
+authRouter.get("/parent/me", parentAuthenticate, parentAuth.whoami);
 
 export default authRouter;

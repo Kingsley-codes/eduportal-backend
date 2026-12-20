@@ -120,6 +120,16 @@ const handleRequestError: ErrorRequestHandler = (error, req, res, next) => {
       .json({ status: "error", message: "Request body is too large" });
     return;
   }
+  if (error?.name === "MulterError") {
+    res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+      status: "fail", message: error.code === "LIMIT_FILE_SIZE" ? "The photo must be 5 MB or smaller" : "Upload one photo with the application form",
+    });
+    return;
+  }
+  if (error?.code === 11000) {
+    res.status(409).json({ status: "fail", message: "A conflicting record already exists. Reload and try again." });
+    return;
+  }
   console.error("Unhandled request error", {
     method: req.method,
     path: req.path,

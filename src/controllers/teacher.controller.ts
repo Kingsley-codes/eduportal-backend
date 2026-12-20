@@ -9,6 +9,49 @@ import {
   configurePrivateMedia,
 } from "../services/media.service.js";
 import { updateOwnProfile } from "../services/profile.service.js";
+import {
+  AcademicSession,
+  TeacherAssignment,
+} from "../models/academics.model.js";
+import { School } from "../models/platform.model.js";
+import { createAuthHandlers } from "./auth.controller.js";
+
+export const auth = createAuthHandlers("teacher");
+
+export const ownAssignments: RequestHandler = async (req, res) => {
+  check(req.teacher, "Authentication required", 401);
+  const school = await School.findById("school")
+    .select("activeSessionId activeTermId")
+    .lean();
+  const assignments = await TeacherAssignment.find({
+    teacherId: req.teacher,
+    current: true,
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+  const sessions = await AcademicSession.find({
+    _id: { $in: assignments.map((item) => item.sessionId) },
+  }).lean();
+  res.json({
+    status: "success",
+    data: assignments.map((item) => {
+      const session = sessions.find((record) =>
+        record._id.equals(item.sessionId),
+      );
+      return {
+        _id: item._id,
+        className: item.className,
+        subjectName: item.subjectName,
+        session: session?.name,
+        term: session?.terms.find((term) => term._id.equals(item.termId))?.name,
+        active: Boolean(
+          school?.activeSessionId?.equals(item.sessionId) &&
+          school.activeTermId?.equals(item.termId),
+        ),
+      };
+    }),
+  });
+};
 
 export const updateProfile: RequestHandler = async (req, res) => {
   await updateOwnProfile("teacher", req.teacher, req.body);

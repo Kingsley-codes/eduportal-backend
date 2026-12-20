@@ -5,6 +5,8 @@ import { updateOwnProfile } from "../services/profile.service.js";
 import mongoose from "mongoose";
 import { EmailJob, StatusHistory } from "../models/platform.model.js";
 import AuditLog from "../models/audit.log.model.js";
+import Admin from "../models/admin.model.js";
+import type { PrincipalType } from "../helpers/jwtHelper.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import {
   check,
@@ -14,12 +16,12 @@ import {
   categories,
   text,
 } from "../helpers/platform.js";
-import {
-  modelFor,
-  queueAccountLink,
-  lockStaffAdministration,
-} from "../services/accounts.service.js";
+import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { requireEmailConfiguration } from "../services/email.service.js";
+import { createAuthHandlers } from "./auth.controller.js";
+import { studentAccountFilter } from "../services/family.service.js";
+
+export const auth = createAuthHandlers("admin");
 
 export const listStaff: RequestHandler = async (req, res) => {
   const category = req.query.category === "admin" ? "admin" : "teacher";
@@ -83,7 +85,6 @@ export const inviteStaff: RequestHandler = async (req, res) => {
   const idField = accountIdFields[category];
   let staffID: string | undefined;
   await mongoose.connection.transaction(async (session) => {
-    await lockStaffAdministration(req.admin!, session);
     const Model = modelFor(category);
     const [account] = await Model.create(
       [
@@ -166,136 +167,170 @@ export const staffDetail: RequestHandler = async (req, res) => {
   });
 };
 
-export const updateStaff: RequestHandler = async (req, res) => {
-  fields(req.body, [
-    "firstName",
-    "lastName",
-    "phone",
-    "role",
-    "status",
-    "reason",
-    "version",
-  ]);
-  const category = req.params.category as "admin" | "teacher";
-  check(Number.isSafeInteger(req.body.version), "A record version is required");
-  const reason = text(req.body.reason, "Reason", 500);
-  await mongoose.connection.transaction(async (session) => {
-    // A shared write serializes all privileged lifecycle changes, including concurrent demotions.
-    await lockStaffAdministration(req.admin!, session);
-    const Model = modelFor(category);
-    const account = await Model.findById(req.params.id)
-      .select("+password +sessionVersion")
-      .session(session);
-    check(account, "Staff account not found", 404);
+export function updateAccount(
+  fixedCategory?: "student" | "parent",
+): RequestHandler {
+  return async (req, res) => {
+    fields(req.body, [
+      "firstName",
+      "lastName",
+      "phone",
+      "role",
+      "status",
+      "reason",
+      "version",
+    ]);
+
+    const category =
+      fixedCategory ?? (req.params.category as "admin" | "teacher");
+    const isStaff = category === "admin" || category === "teacher";
+    if (!isStaff) {
+      fields(req.body, ["status", "reason", "version"]);
+      check(req.body.status !== undefined, "A status is required");
+    }
+
     check(
-      account.__v === req.body.version,
-      "This record has changed. Reload and try again.",
-      409,
+      Number.isSafeInteger(req.body.version),
+      "A record version is required",
     );
-    const before = account.status;
-    if (req.body.status !== undefined) {
-      check(
-        ["active", "suspended", "expelled"].includes(req.body.status),
-        "Invalid status",
-      );
-      check(
-        account.status !== "expelled",
-        "Expelled staff accounts cannot be reinstated",
-        409,
-      );
-      check(
-        (account.password &&
-          (category !== "teacher" || account.profilePhoto?.publicId)) ||
-          req.body.status !== "active",
-        "Staff must complete their invitation before activation",
-        409,
-      );
-      account.status = req.body.status;
-    }
-    if (req.body.role !== undefined) {
-      check(
-        category === "admin" && roles.includes(req.body.role),
-        "Invalid administrator role",
-      );
-      account.role = req.body.role;
-    }
-    if (
-      category === "admin" &&
-      (account.status !== "active" || account.role !== "superadmin")
-    ) {
-      const others = await modelFor("admin")
-        .countDocuments({
-          _id: { $ne: account._id },
-          role: "superadmin",
-          status: "active",
-        })
+
+    const reason = text(req.body.reason, "Reason", 500);
+
+    await mongoose.connection.transaction(async (session) => {
+      const Model = modelFor(category);
+      const account = await Model.findById(req.params.id)
+        .where(category === "student" ? studentAccountFilter : {})
+        .select("+password +sessionVersion")
         .session(session);
-      check(others > 0, "Keep at least one active Super Admin", 409);
-    }
-    for (const key of ["firstName", "lastName", "phone"] as const)
-      if (req.body[key] !== undefined) account[key] = text(req.body[key], key);
-    account.sessionVersion += 1;
-    account.__v += 1;
-    await account.save({ session });
-    if (before !== account.status)
-      await StatusHistory.create(
+      check(account, "Account not found", 404);
+      check(
+        account.__v === req.body.version,
+        "This record has changed. Reload and try again.",
+        409,
+      );
+      const before = account.status;
+      const wasActiveSuperAdmin =
+        category === "admin" &&
+        before === "active" &&
+        account.role === "superadmin";
+      if (req.body.status !== undefined) {
+        check(
+          ["active", "suspended", "expelled"].includes(req.body.status),
+          "Invalid status",
+        );
+        check(
+          account.status !== "expelled",
+          "Expelled accounts cannot be reinstated",
+          409,
+        );
+        check(
+          (account.password &&
+            (category !== "teacher" || account.profilePhoto?.publicId)) ||
+            req.body.status !== "active",
+          "The account holder must complete their invitation before activation",
+          409,
+        );
+        check(
+          account.status !== "pending" || req.body.status !== "suspended",
+          "A pending account must complete its invitation before suspension",
+          409,
+        );
+        account.status = req.body.status;
+      }
+      if (req.body.role !== undefined) {
+        check(
+          category === "admin" && roles.includes(req.body.role),
+          "Invalid administrator role",
+        );
+        account.role = req.body.role;
+      }
+      if (
+        wasActiveSuperAdmin &&
+        (account.status !== "active" || account.role !== "superadmin")
+      ) {
+        // A concurrent change to this surviving account must retry against the new roster.
+        const survivor = await Admin.findOneAndUpdate(
+          {
+            _id: { $ne: account._id },
+            role: "superadmin",
+            status: "active",
+          },
+          { $inc: { administrationRevision: 1 } },
+          { session, sort: { _id: 1 }, timestamps: false },
+        );
+        check(survivor, "Keep at least one active Super Admin", 409);
+      }
+      for (const key of ["firstName", "lastName", "phone"] as const)
+        if (req.body[key] !== undefined)
+          account[key] = text(req.body[key], key);
+      account.sessionVersion += 1;
+      account.__v += 1;
+      await account.save({ session });
+      if (before !== account.status)
+        await StatusHistory.create(
+          [
+            {
+              accountId: account._id,
+              actorId: req.admin!,
+              category,
+              previousStatus: before,
+              status: account.status,
+              reason,
+            },
+          ],
+          { session },
+        );
+      await AuditLog.create(
         [
           {
-            accountId: account._id,
-            actorId: req.admin!,
-            category,
-            previousStatus: before,
-            status: account.status,
-            reason,
+            admin: req.admin!,
+            action: isStaff ? "staff updated" : "account status updated",
+            targetId: account._id,
+            targetType: category,
+            details: {
+              reason,
+              fields: Object.keys(req.body).filter((key) => key !== "reason"),
+            },
           },
         ],
         { session },
       );
-    await AuditLog.create(
-      [
-        {
-          admin: req.admin!,
-          action: "staff updated",
-          targetId: account._id,
-          targetType: category,
-          details: {
-            reason,
-            fields: Object.keys(req.body).filter((key) => key !== "reason"),
-          },
-        },
-      ],
-      { session },
-    );
-  });
-  res.json({
-    status: "success",
-    message: "Staff account updated. Existing sessions revoked.",
-  });
-};
+    });
+    res.json({
+      status: "success",
+      message: "Account updated. Existing sessions revoked.",
+    });
+  };
+}
 
-export const resendInvitation: RequestHandler = async (req, res) => {
-  await mongoose.connection.transaction(async (session) => {
-    await lockStaffAdministration(req.admin!, session);
-    const category = req.params.category as "admin" | "teacher";
-    const account = await modelFor(category)
-      .findById(req.params.id)
-      .select("+sessionVersion")
-      .session(session);
-    check(
-      account?.status === "pending",
-      "Only pending staff can be invited",
-      409,
-    );
-    // Contend with setup/reset/status changes before invalidating the old invitation.
-    account.__v += 1;
-    await account.save({ session });
-    await queueAccountLink(account, category, "invite", req.admin!, session);
-  });
-  res.status(202).json({
-    status: "success",
-    message: "A new invitation is queued. Previous links are invalid.",
-  });
-};
+export function resendAccountInvitation(
+  fixedCategory?: PrincipalType,
+): RequestHandler {
+  return async (req, res) => {
+    await mongoose.connection.transaction(async (session) => {
+      const category =
+        fixedCategory ?? (req.params.category as "admin" | "teacher");
+      const account = await modelFor(category)
+        .findById(req.params.id)
+        .where(category === "student" ? studentAccountFilter : {})
+        .select("+sessionVersion")
+        .session(session);
+      check(
+        account?.status === "pending",
+        "Only pending accounts can be invited",
+        409,
+      );
+      // Contend with setup/reset/status changes before invalidating the old invitation.
+      account.__v += 1;
+      await account.save({ session });
+      await queueAccountLink(account, category, "invite", req.admin!, session);
+    });
+    res.status(202).json({
+      status: "success",
+      message: "A new invitation is queued. Previous links are invalid.",
+    });
+  };
+}
 
 export const teacherDirectory: RequestHandler = async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);

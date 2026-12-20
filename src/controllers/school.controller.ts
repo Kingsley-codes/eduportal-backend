@@ -9,6 +9,10 @@ export const publicSchool: RequestHandler = async (_req, res) => {
       name: school?.name ?? "EduPortal",
       motto: school?.motto ?? "Learning with purpose. Growing with confidence.",
       contactEmail: school?.contactEmail ?? null,
+      ...(school?.contactPhone ? { contactPhone: school.contactPhone } : {}),
+      ...(school?.address ? { address: school.address } : {}),
+      ...(school?.website ? { website: school.website } : {}),
+      ...(school?.logoUrl ? { logoUrl: school.logoUrl } : {}),
       provisioned: Boolean(school),
     },
   });

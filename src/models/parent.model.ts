@@ -73,6 +73,9 @@ const parentSchema = new Schema(
         index: true,
       },
     ],
+    pendingChildren: [
+      { type: Schema.Types.ObjectId, ref: "Student", index: true },
+    ],
   },
   { timestamps: true },
 );

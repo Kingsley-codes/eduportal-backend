@@ -68,6 +68,7 @@ const teacherSchema = new Schema(
       ref: "Class",
       index: true,
     },
+    assignmentRevision: { type: Number, default: 0, select: false },
     sessionVersion: {
       type: Number,
       default: 0,

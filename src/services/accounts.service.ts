@@ -49,23 +49,6 @@ export function modelFor(category: PrincipalType): Model<AccountRecord> {
   ] as unknown as Model<AccountRecord>;
 }
 
-export async function lockStaffAdministration(
-  actorId: Types.ObjectId,
-  session: ClientSession,
-) {
-  const school = await School.findOneAndUpdate(
-    { _id: "school" },
-    { $inc: { revision: 1 } },
-    { session },
-  );
-  check(school, "Provision the school first", 409);
-  const actor = await Admin.findOne({
-    _id: actorId,
-    status: "active",
-    role: "superadmin",
-  }).session(session);
-  check(actor, "Super Admin access is required", 403);
-}
 export async function queueAccountLink(
   account: AccountRecord,
   category: PrincipalType,
@@ -95,6 +78,7 @@ export async function queueAccountLink(
     { session },
   );
   const school = await School.findById("school").session(session);
+  check(school || purpose !== "invite", "Provision the school first", 409);
   const url = new URL("/account/setup", process.env.FRONTEND_URL!);
   // Fragment avoids sending the bearer token in request logs or referrers.
   url.hash = token;

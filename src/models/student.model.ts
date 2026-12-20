@@ -40,6 +40,23 @@ const ContactSchema = new Schema({
   },
 });
 
+const admissionSchema = new Schema({
+  _id: { type: Schema.Types.ObjectId, required: true },
+  status: {
+    type: String,
+    enum: ["pending", "approved", "rejected"],
+    required: true,
+  },
+  levelId: { type: Schema.Types.ObjectId, required: true },
+  departmentId: { type: Schema.Types.ObjectId, default: null },
+  passwordHash: { type: String, select: false },
+  submittedAt: { type: Date, required: true },
+  version: { type: Number, default: 0, required: true },
+  reviewedBy: Schema.Types.ObjectId,
+  reviewedAt: Date,
+  reason: String,
+});
+
 const studentSchema = new Schema(
   {
     StudentID: accountIdField("student"),
@@ -72,19 +89,27 @@ const studentSchema = new Schema(
     profilePhoto: {
       publicId: { type: String },
       url: { type: String },
+      format: { type: String },
     },
     class: {
       type: String,
-      required: true,
+      required: function (this: { status?: string; admission?: unknown }) {
+        return this.status !== "pending" || !this.admission;
+      },
     },
+    department: { type: String, trim: true },
+    address: { type: String, trim: true },
+    phone: { type: String, trim: true },
     password: {
       type: String,
-      required: true,
+      required: function (this: { status?: string; password?: string }) {
+        return this.status === "active";
+      },
       minlength: 6,
+      select: false,
     },
     dateOfBirth: {
       type: Date,
-      required: true,
     },
     gender: {
       type: String,
@@ -94,6 +119,14 @@ const studentSchema = new Schema(
       type: ContactSchema,
       required: true,
     },
+    secondContact: ContactSchema,
+    previousSchool: String,
+    emergencyContact: {
+      name: String,
+      relationship: String,
+      phone: String,
+      email: String,
+    },
     guardians: [
       {
         type: Schema.Types.ObjectId,
@@ -101,16 +134,17 @@ const studentSchema = new Schema(
         index: true,
       },
     ],
+    familyLinkRevision: { type: Number, default: 0, select: false },
     studentID: {
       type: String,
-      unique: true,
-      required: true,
+      index: { unique: true, sparse: true, name: "studentID_sparse_unique" },
     },
     status: {
       type: String,
       enum: ["active", "pending", "suspended", "expelled"],
       default: "pending",
     },
+    admission: { type: admissionSchema, select: false },
     sessionVersion: {
       type: Number,
       default: 0,
@@ -124,16 +158,30 @@ const studentSchema = new Schema(
   },
 );
 
+studentSchema.index({ "admission._id": 1 }, { unique: true, sparse: true });
+studentSchema.index({ "admission.status": 1, "admission.submittedAt": -1 });
+
 studentSchema.pre("validate", function () {
-  if (!this.isNew) return;
+  if (this.status !== "active" || (!this.isNew && !this.isModified("status")))
+    return;
   const legacyYear = studentIdYear(this.studentID);
-  this.admissionYear ??=
-    studentIdYear(this.StudentID) ?? legacyYear ?? new Date().getFullYear();
-  this.StudentID ??=
-    legacyYear === this.admissionYear
+  const year =
+    this.admissionYear ??
+    studentIdYear(this.StudentID) ??
+    legacyYear ??
+    new Date().getFullYear();
+  if (this.admissionYear === undefined || this.admissionYear === null) {
+    this.$set("admissionYear", year, undefined, { overwriteImmutable: true });
+  }
+  const id =
+    this.StudentID ??
+    (legacyYear === year && this.studentID
       ? this.studentID
-      : newStudentId(this.admissionYear);
-  this.studentID ??= this.StudentID;
+      : newStudentId(year));
+  if (this.StudentID === undefined || this.StudentID === null) {
+    this.$set("StudentID", id, undefined, { overwriteImmutable: true });
+  }
+  this.studentID ??= id;
 });
 
 studentSchema.methods.comparePassword = async function (

@@ -55,12 +55,15 @@ export function csrfProtection(
     "/api/account/account/complete",
     "/api/teacher/account/photo",
     "/api/auth/student/login",
+    "/api/student/register",
+    "/api/student/application/status",
     "/api/auth/student/refresh",
     "/api/auth/admin/login",
     "/api/auth/admin/refresh",
     "/api/auth/teacher/login",
     "/api/auth/teacher/refresh",
     "/api/auth/parent/login",
+    "/api/auth/parent/signup",
     "/api/auth/parent/refresh",
   ]);
   const routePath = `${req.baseUrl}${req.path}`;

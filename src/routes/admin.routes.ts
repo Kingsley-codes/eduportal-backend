@@ -10,13 +10,22 @@ import {
   listStaff,
   inviteStaff,
   staffDetail,
-  updateStaff,
-  resendInvitation,
+  updateAccount,
+  resendAccountInvitation,
   requestPasswordReset,
   teacherDirectory,
 } from "../controllers/admin.controller.js";
+import {
+  familyAccountDetail,
+  inviteFamilyAccount,
+  listFamilyAccounts,
+  reviewChild,
+} from "../controllers/admin-family.controller.js";
+import { recordId } from "../services/family.service.js";
+import operations from "./operations.routes.js";
 
 const router: Router = Router();
+router.use(operations);
 
 /* Middleware */
 // Staff administration is restricted to Super Admins.
@@ -40,10 +49,29 @@ router.post("/staff", inviteStaff);
 router.get("/staff/:category/:id", staffDetail);
 
 // Updates staff profile fields, role, or status and revokes existing sessions.
-router.patch("/staff/:category/:id", updateStaff);
+router.patch("/staff/:category/:id", updateAccount());
 
 // Queues a new invitation for a pending staff account and invalidates earlier links.
-router.post("/staff/:category/:id/invite", resendInvitation);
+router.post("/staff/:category/:id/invite", resendAccountInvitation());
+
+for (const category of ["student", "parent"] as const) {
+  const path = `/${category}s`;
+  router.use(
+    path,
+    adminAuthenticate,
+    requireRole(["superadmin", "admissions"]),
+  );
+  router.use(`${path}/:id`, (req, _res, next) => {
+    recordId(req.params.id);
+    next();
+  });
+  router.get(path, listFamilyAccounts(category));
+  router.post(path, inviteFamilyAccount(category));
+  router.get(`${path}/:id`, familyAccountDetail(category));
+  router.patch(`${path}/:id`, updateAccount(category));
+  router.post(`${path}/:id/invite`, resendAccountInvitation(category));
+}
+router.patch("/parents/:id/children/:studentId", reviewChild);
 
 // Lets a signed-in administrator queue a password reset email for an active account.
 router.post(

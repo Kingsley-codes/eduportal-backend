@@ -62,6 +62,28 @@ All `/api/admin/staff` routes require a Super Admin. For staff record paths, `:c
 | `POST`  | `/api/admin/accounts/reset`             | Let a signed-in administrator request a reset link for an eligible account. |
 | `GET`   | `/api/admin/teachers/directory`         | List active teachers' names for Super Admins and records administrators.    |
 
+### Student and parent administration
+
+Super Admins and Admissions Admins can list and invite accounts using
+`GET` and `POST /api/admin/students` or `/api/admin/parents`. Lists support
+`q`, `status` and `page`. Parents also support `pending=true` to filter
+for pending child links. Account detail and status changes use
+`GET` and `PATCH /api/admin/{students|parents}/:id`. Status updates include
+the record version and a reason. Resend pending invitations with
+`POST /api/admin/{students|parents}/:id/invite`.
+
+Invited parents are linked to the students selected by the administrator.
+Use `PATCH /api/admin/parents/:id/children/:studentId` with
+`{"decision":"approve"}` or `{"decision":"reject"}` to review a link
+requested by a self-registered parent.
+
+Parents register at `POST /api/auth/parent/signup`. After signing in, they
+can verify a match with `POST /api/parent/children/lookup` using the student's
+full `name` and `admissionNumber`, then submit the selected matches as
+`{"children":[{"name":"…","admissionNumber":"…"}]}` to
+`POST /api/parent/children`. `GET /api/parent/children` returns approved
+student summaries and the count of requests awaiting review.
+
 ### Invitation and password reset links
 
 Send the one-time token in the `X-Account-Token` header. Invited teachers upload their photo before completing account setup.
@@ -71,6 +93,19 @@ Send the one-time token in the `X-Account-Token` header. Invited teachers upload
 | `GET`  | `/api/account/account/link`     | Inspect an invitation or reset link.                       |
 | `POST` | `/api/account/account/complete` | Set the password and complete invitation setup or a reset. |
 | `POST` | `/api/teacher/account/photo`    | Upload a private profile photo during teacher setup.       |
+
+### Admissions and school operations
+
+- Students use `GET /api/student/registration-options`, `POST /api/student/register` and `POST /api/student/application/status`. Registration accepts JSON or an `application` JSON field with an optional `photo` multipart file. Application status requires the applicant's email and password.
+- Super Admins and Admissions Admins use `/api/admin/admissions` to review applications. The application lives on the student record. Approval activates that record and creates an enrollment in the active term in one transaction. Students receive the standard `EDP/YYYY/XXXXXXX` ID on activation, including students who activate by accepting an invitation. If Gmail is configured, decisions are queued for email delivery.
+- On startup, existing applications are imported into student records. Approved applications are linked to their existing student records so issued IDs and enrollments are preserved. The legacy collection is retained.
+- Super Admins edit identity and contact details at `/api/admin/settings`. Super Admins and Records Admins manage the catalog and sessions under `/api/admin/academics`. Class levels, class arms, departments and subjects have separate records. Teacher assignments are scoped by class and term, with an optional subject.
+- Rollover requires the current final term to have ended, a planned destination session, and a placement decision for each eligible student. The preview must match the confirmed operation. Rollover retains historical enrollments and assignments and creates the next placements in a transaction.
+- Super Admins can filter and inspect audit events at `/api/admin/audit`. The details response masks credential and contact fields.
+- Finance Admins and Super Admins manage fee structures at `/api/admin/fees`. Super Admins approve or reject submitted fees. Future approved structures can be revised through a new approval. The active term snapshots charges with the following precedence: class arm and department, class arm, level and department, level. Finance can browse assessments at `/api/admin/fees/assessments`, and families can read scoped assessments at `/api/student/fees` or `/api/parent/fees`.
+
+To run the operations integration test against a synthetic replica set, use
+`node --import tsx --test test/school-operations.test.ts`.
 
 ## Gmail and private photos
 

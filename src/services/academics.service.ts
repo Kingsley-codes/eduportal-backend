@@ -1,0 +1,220 @@
+import type { ClientSession, Types } from "mongoose";
+import AuditLog from "../models/audit.log.model.js";
+import {
+  AcademicRevision,
+  AcademicSession,
+  ClassArm,
+  ClassLevel,
+  Department,
+} from "../models/academics.model.js";
+import { School } from "../models/platform.model.js";
+import { check, fields, text } from "../helpers/platform.js";
+import { recordId } from "./family.service.js";
+
+export function dateOnly(value: unknown, label: string) {
+  const date = text(value, label, 10);
+  const parsed = new Date(`${date}T00:00:00Z`);
+  check(
+    /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(parsed.valueOf()) &&
+      parsed.toISOString().slice(0, 10) === date,
+    `${label} must be a valid calendar date`,
+  );
+  return date;
+}
+
+export function schoolDate(timezone: string) {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  return ["year", "month", "day"]
+    .map((part) => parts.find(({ type }) => type === part)?.value)
+    .join("-");
+}
+
+export async function audit(
+  session: ClientSession,
+  actor: Types.ObjectId,
+  action: string,
+  targetType: string,
+  targetId: Types.ObjectId | undefined,
+  details: object,
+) {
+  await AuditLog.create(
+    [
+      {
+        admin: actor,
+        action,
+        targetType,
+        ...(targetId ? { targetId } : {}),
+        details,
+      },
+    ],
+    { session },
+  );
+}
+
+export async function writeAcademicContext(session: ClientSession) {
+  await AcademicRevision.updateOne(
+    { _id: "placement" },
+    { $inc: { revision: 1 } },
+    { session, upsert: true },
+  );
+  const school = await School.findById("school").session(session).lean();
+  check(
+    school,
+    "Provision the school before changing its academic session",
+    409,
+  );
+  return school;
+}
+
+export async function resolveTerm(
+  sessionId: Types.ObjectId,
+  termId: Types.ObjectId,
+  transaction?: ClientSession,
+) {
+  const academicSession = await AcademicSession.findById(sessionId)
+    .session(transaction ?? null)
+    .lean();
+  const term = academicSession?.terms.find((entry) => entry._id.equals(termId));
+  check(
+    academicSession && term,
+    "The selected term does not belong to that session",
+    409,
+  );
+  return { academicSession, term };
+}
+
+export function placementInput(body: Record<string, unknown>) {
+  return {
+    levelId: recordId(body.levelId),
+    armId: recordId(body.armId),
+    departmentId: body.departmentId ? recordId(body.departmentId) : null,
+  };
+}
+
+export async function validatePlacement(
+  placement: ReturnType<typeof placementInput>,
+  session: ClientSession,
+) {
+  const { levelId, armId, departmentId } = placement;
+  const level = await ClassLevel.findOne({ _id: levelId, active: true })
+    .session(session)
+    .lean();
+  const arm = await ClassArm.findOne({ _id: armId, active: true, levelId })
+    .session(session)
+    .lean();
+  check(level && arm, "Select an active class arm in the chosen level", 409);
+  check(
+    Boolean(departmentId) === level.usesDepartments,
+    level.usesDepartments
+      ? "Select a department"
+      : "This class level does not use departments",
+    409,
+  );
+  const department = departmentId
+    ? await Department.findOne({
+        _id: departmentId,
+        levelIds: levelId,
+        active: true,
+      })
+        .session(session)
+        .lean()
+    : null;
+  check(
+    !departmentId || department,
+    "That department is unavailable for the selected level",
+    409,
+  );
+  return {
+    ...placement,
+    className: `${level.name} ${arm.name}`,
+    departmentName: department?.name ?? "",
+  };
+}
+
+export function requireVersion(received: unknown, current: number) {
+  check(Number.isSafeInteger(received), "A record version is required");
+  check(
+    received === current,
+    "This record changed. Reload and try again.",
+    409,
+  );
+}
+
+export function parseTerms(input: unknown, start: string, end: string) {
+  check(
+    Array.isArray(input) && input.length > 0 && input.length <= 8,
+    "Enter between one and eight terms",
+  );
+  const terms = input
+    .map((value: unknown) => {
+      fields(value, ["id", "name", "start", "end", "calendar"]);
+      const item = value as Record<string, unknown>;
+      const term = {
+        name: text(item.name, "Term name"),
+        start: dateOnly(item.start, "Term start"),
+        end: dateOnly(item.end, "Term end"),
+      };
+      check(
+        term.start >= start && term.end <= end && term.start <= term.end,
+        "Each term must fit within the session",
+      );
+      const days = item.calendar;
+      check(
+        days === undefined || (Array.isArray(days) && days.length <= 50),
+        "A term can contain up to 50 calendar entries",
+      );
+      const calendar = (days ?? []).map((value: unknown) => {
+        fields(value, ["kind", "name", "start", "end"]);
+        const entry = value as Record<string, unknown>;
+        const kind = text(entry.kind, "Calendar entry type", 20);
+        check(
+          [
+            "resumption",
+            "instruction",
+            "revision",
+            "exam",
+            "holiday",
+            "closing",
+            "extension",
+            "event",
+          ].includes(kind),
+          "Unknown calendar entry type",
+        );
+        const first = dateOnly(entry.start, "Calendar start");
+        const last = dateOnly(entry.end, "Calendar end");
+        check(
+          first >= term.start && last <= term.end && first <= last,
+          "Calendar entries must fit within their term",
+        );
+        return {
+          kind,
+          name: text(entry.name, "Calendar entry name"),
+          start: first,
+          end: last,
+        };
+      });
+      return {
+        ...term,
+        calendar,
+        ...(item.id ? { _id: recordId(item.id) } : {}),
+      };
+    })
+    .sort((a, b) => a.start.localeCompare(b.start));
+  check(
+    new Set(terms.map(({ name }) => name.toLowerCase())).size === terms.length,
+    "Term names must be unique",
+  );
+  const ids = terms.flatMap((term) => (term._id ? [String(term._id)] : []));
+  check(ids.length === new Set(ids).size, "A term cannot be entered twice");
+  terms.forEach((term, index) => {
+    if (index > 0)
+      check(terms[index - 1]!.end < term.start, "Terms cannot overlap");
+  });
+  return terms;
+}
