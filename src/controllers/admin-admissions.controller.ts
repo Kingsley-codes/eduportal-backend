@@ -258,6 +258,7 @@ export const approveAdmission: RequestHandler = async (req, res) => {
     check(term && today <= term.end, "The selected active term has ended", 409);
     const target = await validatePlacement(placement, session);
     student.class = target.className;
+    student.levelId = target.levelId;
     student.department = target.departmentName;
     student.password = application.passwordHash;
     student.status = "active";

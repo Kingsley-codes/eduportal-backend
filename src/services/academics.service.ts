@@ -92,7 +92,7 @@ export async function resolveTerm(
 export function placementInput(body: Record<string, unknown>) {
   return {
     levelId: recordId(body.levelId),
-    armId: recordId(body.armId),
+    armId: body.armId ? recordId(body.armId) : null,
     departmentId: body.departmentId ? recordId(body.departmentId) : null,
   };
 }
@@ -105,10 +105,21 @@ export async function validatePlacement(
   const level = await ClassLevel.findOne({ _id: levelId, active: true })
     .session(session)
     .lean();
-  const arm = await ClassArm.findOne({ _id: armId, active: true, levelId })
-    .session(session)
-    .lean();
-  check(level && arm, "Select an active class arm in the chosen level", 409);
+  check(level, "Select an active class level", 409);
+  const arm = armId
+    ? await ClassArm.findOne({ _id: armId, active: true, levelId })
+        .session(session)
+        .lean()
+    : null;
+  if (armId) {
+    check(arm, "Select an active class arm in the chosen level", 409);
+  } else {
+    check(
+      !(await ClassArm.exists({ active: true, levelId }).session(session)),
+      "Select a class arm for this level",
+      409,
+    );
+  }
   check(
     Boolean(departmentId) === level.usesDepartments,
     level.usesDepartments
@@ -132,7 +143,7 @@ export async function validatePlacement(
   );
   return {
     ...placement,
-    className: `${level.name} ${arm.name}`,
+    className: arm ? `${level.name} ${arm.name}` : level.name,
     departmentName: department?.name ?? "",
   };
 }

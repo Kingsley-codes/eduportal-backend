@@ -124,7 +124,7 @@ export const TeacherAssignment = model("TeacherAssignment", assignment);
 
 const placement = {
   levelId: { type: objectId, required: true },
-  armId: { type: objectId, required: true },
+  armId: { type: objectId, default: null },
   departmentId: { type: objectId, default: null },
 };
 const promotion = new Schema(

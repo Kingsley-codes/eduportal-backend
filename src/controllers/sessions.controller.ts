@@ -236,13 +236,65 @@ export const activateTerm: RequestHandler = async (req, res) => {
 
 async function eligibleStudents(session: ClientSession | null = null) {
   return Student.find({ status: { $in: ["active", "suspended"] } })
-    .select("firstName lastName StudentID studentID class department")
+    .select(
+      "firstName lastName StudentID studentID status class levelId department",
+    )
     .sort({ _id: 1 })
     .session(session)
     .lean();
 }
 
-export const enrollmentRoster: RequestHandler = async (_req, res) => {
+async function placementCatalog(session: ClientSession | null = null) {
+  const levels = await ClassLevel.find({ active: true })
+    .session(session)
+    .lean();
+  const arms = await ClassArm.find({ active: true }).session(session).lean();
+  const departments = await Department.find({ active: true })
+    .session(session)
+    .lean();
+  return { levels, arms, departments };
+}
+
+function missingPlacement(
+  student: { class?: string | null; department?: string | null },
+  enrollment: {
+    levelId: mongoose.Types.ObjectId;
+    armId?: mongoose.Types.ObjectId | null;
+    departmentId?: mongoose.Types.ObjectId | null;
+    className?: string | null;
+  } | null,
+  catalog: Awaited<ReturnType<typeof placementCatalog>>,
+) {
+  if (!enrollment) return ["Current session placement"];
+  const level = catalog.levels.find(({ _id }) =>
+    _id.equals(enrollment.levelId),
+  );
+  if (!level) return ["Class level"];
+  const missing = [];
+  if (!student.class?.trim() || !enrollment.className?.trim())
+    missing.push("Class");
+  const arms = catalog.arms.filter(({ levelId }) => levelId.equals(level._id));
+  if (
+    (arms.length || enrollment.armId) &&
+    !arms.some(({ _id }) => _id.equals(enrollment.armId))
+  ) {
+    missing.push("Class arm");
+  }
+  if (
+    level.usesDepartments &&
+    (!student.department?.trim() ||
+      !catalog.departments.some(
+        ({ _id, levelIds }) =>
+          _id.equals(enrollment.departmentId) &&
+          levelIds.some((id) => id.equals(level._id)),
+      ))
+  ) {
+    missing.push("Department");
+  }
+  return missing;
+}
+
+export const enrollmentRoster: RequestHandler = async (req, res) => {
   const school = await School.findById("school").lean();
   check(school?.activeSessionId, "Activate a session first", 409);
   const [students, enrollments] = await Promise.all([
@@ -252,6 +304,28 @@ export const enrollmentRoster: RequestHandler = async (_req, res) => {
   const byStudent = new Map(
     enrollments.map((entry) => [String(entry.studentId), entry]),
   );
+  if (req.query.needsPlacement === "true") {
+    const catalog = await placementCatalog();
+    const data = students
+      .filter((student) => student.status === "active")
+      .map((student) => {
+        const enrollment = byStudent.get(String(student._id)) ?? null;
+        const level = catalog.levels.find(
+          ({ _id, name }) =>
+            _id.equals(enrollment?.levelId ?? student.levelId) ||
+            (!enrollment && !student.levelId && name === student.class),
+        );
+        return {
+          ...student,
+          levelId: level?._id,
+          enrollment,
+          missing: missingPlacement(student, enrollment, catalog),
+        };
+      })
+      .filter(({ missing }) => missing.length);
+    res.json({ status: "success", data });
+    return;
+  }
   res.json({
     status: "success",
     data: students.map((student) => ({
@@ -272,32 +346,44 @@ export const placeStudent: RequestHandler = async (req, res) => {
       "Activate a session and term first",
       409,
     );
-    check(
-      await Student.exists({
-        _id: studentId,
-        status: { $in: ["active", "suspended"] },
-      }).session(session),
-      "Student is unavailable",
-      409,
-    );
-    check(
-      !(await Enrollment.exists({
-        sessionId: school.activeSessionId,
-        studentId,
-      }).session(session)),
-      "The student is already placed in this session",
-      409,
-    );
-    const target = await validatePlacement(placement, session);
-    const enrollment = await new Enrollment({
-      ...target,
-      studentId,
+    const student = await Student.findOne({
+      _id: studentId,
+      status: { $in: ["active", "suspended"] },
+    })
+      .select("class department")
+      .session(session)
+      .lean();
+    check(student, "Student is unavailable", 409);
+    const existing = await Enrollment.findOne({
       sessionId: school.activeSessionId,
-      termId: school.activeTermId,
-    }).save({ session });
+      studentId,
+    }).session(session);
+    if (existing) {
+      check(
+        missingPlacement(student, existing, await placementCatalog(session))
+          .length,
+        "The student is already placed in this session",
+        409,
+      );
+    }
+    const target = await validatePlacement(placement, session);
+    const before = existing?.toObject();
+    const enrollment =
+      existing ??
+      new Enrollment({
+        studentId,
+        sessionId: school.activeSessionId,
+        termId: school.activeTermId,
+      });
+    enrollment.set(target);
+    await enrollment.save({ session });
     await Student.updateOne(
       { _id: studentId },
-      { class: target.className, department: target.departmentName },
+      {
+        class: target.className,
+        levelId: target.levelId,
+        department: target.departmentName,
+      },
       { session },
     );
     await assessTermFees(
@@ -309,14 +395,16 @@ export const placeStudent: RequestHandler = async (req, res) => {
     await audit(
       session,
       req.admin!,
-      "student placed",
+      existing ? "student placement completed" : "student placed",
       "enrollment",
       enrollment._id,
-      { after: enrollment.toObject() },
+      { ...(before ? { before } : {}), after: enrollment.toObject() },
     );
-    return enrollment;
+    return { enrollment, created: !existing };
   });
-  res.status(201).json({ status: "success", data });
+  res
+    .status(data.created ? 201 : 200)
+    .json({ status: "success", data: data.enrollment });
 };
 
 export const setPromotion: RequestHandler = async (req, res) => {
@@ -419,6 +507,9 @@ async function rolloverPlan(
       (arm) => [String(arm._id), arm],
     ),
   );
+  const levelsWithArms = new Set(
+    [...arms.values()].map((arm) => String(arm.levelId)),
+  );
   const departments = new Map(
     (await Department.find({ active: true }).session(session).lean()).map(
       (department) => [String(department._id), department],
@@ -444,8 +535,9 @@ async function rolloverPlan(
       promotion.departmentId && departments.get(String(promotion.departmentId));
     if (
       !level ||
-      !arm ||
-      !arm.levelId.equals(level._id) ||
+      (promotion.armId
+        ? !arm?.levelId.equals(level._id)
+        : levelsWithArms.has(String(level._id))) ||
       Boolean(promotion.departmentId) !== level.usesDepartments ||
       (promotion.departmentId &&
         !department?.levelIds.some((levelId) => levelId.equals(level._id)))
@@ -459,10 +551,10 @@ async function rolloverPlan(
       studentId: student._id,
       name,
       fromClass: enrollment.className,
-      className: `${level.name} ${arm.name}`,
+      className: arm ? `${level.name} ${arm.name}` : level.name,
       departmentName: department ? department.name : "",
       levelId: level._id,
-      armId: arm._id,
+      armId: arm?._id ?? null,
       departmentId: department ? department._id : null,
       decision: promotion.decision,
     });
@@ -541,11 +633,11 @@ export const executeRollover: RequestHandler = async (req, res) => {
         { session },
       );
       await Student.bulkWrite(
-        plan.moves.map(({ studentId, className, departmentName }) => ({
+        plan.moves.map(({ studentId, levelId, className, departmentName }) => ({
           updateOne: {
             filter: { _id: studentId },
             update: {
-              $set: { class: className, department: departmentName },
+              $set: { class: className, levelId, department: departmentName },
               $inc: { __v: 1 },
             },
           },

@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
+import { ClassLevel, Department } from "../models/academics.model.js";
 import { writeAcademicContext } from "../services/academics.service.js";
 import { EmailJob, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
@@ -36,10 +37,6 @@ function studentDetails(body: Record<string, unknown>) {
   fields(body.contact, ["name", "phone", "address", "relationship", "email"]);
   const contact = body.contact as Record<string, unknown>;
   return {
-    class: text(body.class, "Class"),
-    ...(body.department
-      ? { department: text(body.department, "Department") }
-      : {}),
     address: text(body.address, "Student address", 300),
     ...(body.phone ? { phone: familyPhone(body.phone, "Student phone") } : {}),
     dateOfBirth,
@@ -137,6 +134,7 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
       category === "student"
         ? [
             ...identityFields,
+            "levelId",
             "class",
             "department",
             "address",
@@ -149,6 +147,16 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
     const person = familyIdentity(req.body);
     const student =
       category === "student" ? studentDetails(req.body) : undefined;
+    const level =
+      category === "student"
+        ? req.body.levelId
+          ? { _id: recordId(req.body.levelId) }
+          : { key: text(req.body.class, "Class level").toLowerCase() }
+        : null;
+    const departmentName =
+      category === "student" && req.body.department
+        ? text(req.body.department, "Department")
+        : null;
     const parentPhone =
       category === "parent" && req.body.phone
         ? familyPhone(req.body.phone, "Phone number")
@@ -169,8 +177,35 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
     }
     try {
       const id = await mongoose.connection.transaction(async (session) => {
-        if (category === "student") {
+        let invitedPlacement = {};
+        if (level) {
           await writeAcademicContext(session);
+          const classLevel = await ClassLevel.findOne({
+            ...level,
+            active: true,
+          })
+            .session(session)
+            .lean();
+          check(classLevel, "Choose an active class level", 409);
+          const department =
+            departmentName &&
+            (await Department.findOne({
+              key: departmentName.toLowerCase(),
+              active: true,
+              levelIds: classLevel._id,
+            })
+              .session(session)
+              .lean());
+          check(
+            !departmentName || (classLevel.usesDepartments && department),
+            "Choose an active department for this class level",
+            409,
+          );
+          invitedPlacement = {
+            class: classLevel.name,
+            levelId: classLevel._id,
+            ...(department ? { department: department.name } : {}),
+          };
           check(
             !(await Student.exists({
               email: person.email,
@@ -189,8 +224,8 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
           category === "student"
             ? await Model.findOne({
                 email: person.email,
-              status: "pending",
-              class: { $exists: false },
+                status: "pending",
+                class: { $exists: false },
                 "admission.status": "rejected",
               }).session(session)
             : null;
@@ -198,7 +233,7 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
         account.set({
           ...person,
           ...(category === "student"
-            ? student
+            ? { ...student, ...invitedPlacement }
             : { children, ...(parentPhone ? { phone: parentPhone } : {}) }),
           status: "pending",
         });

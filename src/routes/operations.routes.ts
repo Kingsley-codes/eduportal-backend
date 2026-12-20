@@ -43,6 +43,7 @@ const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
 const records = requireRole(["superadmin", "records"]);
 const admissions = requireRole(["superadmin", "admissions"]);
+const placement = requireRole(["superadmin", "admissions", "records"]);
 const finance = requireRole(["superadmin", "finance"]);
 
 router.get("/settings", adminAuthenticate, superOnly, getSettings);
@@ -109,10 +110,15 @@ router.post(
 router.get(
   "/academics/enrollments",
   adminAuthenticate,
-  records,
+  placement,
   enrollmentRoster,
 );
-router.post("/academics/enrollments", adminAuthenticate, records, placeStudent);
+router.post(
+  "/academics/enrollments",
+  adminAuthenticate,
+  placement,
+  placeStudent,
+);
 router.patch(
   "/academics/enrollments/:id/promotion",
   adminAuthenticate,
