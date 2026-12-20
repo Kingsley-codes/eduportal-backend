@@ -15,7 +15,7 @@ import {
   TeacherAssignment,
 } from "./models/academics.model.js";
 import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
-import { migrateStudentAdmissions } from "./services/student-admissions-migration.js";
+import { migrateStudents } from "./services/student-migration.js";
 
 const PORT = process.env.PORT || 4000;
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -42,7 +42,7 @@ try {
       FeeStructure,
     ].map((model) => model.init()),
   );
-  await migrateStudentAdmissions();
+  await migrateStudents();
   console.log("MongoDB Connected Successfully");
 } catch (error) {
   console.error("Application initialization error:", error);

@@ -96,9 +96,9 @@ Send the one-time token in the `X-Account-Token` header. Invited teachers upload
 
 ### Admissions and school operations
 
-- Students use `GET /api/student/registration-options`, `POST /api/student/register` and `POST /api/student/application/status`. Registration accepts JSON or an `application` JSON field with an optional `photo` multipart file. Application status requires the applicant's email and password.
-- Super Admins and Admissions Admins use `/api/admin/admissions` to review applications. The application lives on the student record. Approval activates that record and creates an enrollment in the active term in one transaction. Students receive the standard `EDP/YYYY/XXXXXXX` ID on activation, including students who activate by accepting an invitation. If Gmail is configured, decisions are queued for email delivery.
-- On startup, existing applications are imported into student records. Approved applications are linked to their existing student records so issued IDs and enrollments are preserved. The legacy collection is retained.
+- Students register through `POST /api/student/register` and start with a pending account. Registration accepts JSON or multipart form data with an `application` JSON field and an optional `photo`. Students can check their account status at `POST /api/student/application/status` using their email and password.
+- Super Admins and Admissions Admins activate registered students from the Students directory. Activation issues the student ID. Class placement uses the existing Needs placement tab.
+- Startup migrates legacy registration data into student accounts and preserves existing student IDs and enrollments.
 - Super Admins edit identity and contact details at `/api/admin/settings`. Super Admins and Records Admins manage the catalog and sessions under `/api/admin/academics`. Class levels, class arms, departments and subjects have separate records. Teacher assignments are scoped by class and term, with an optional subject.
 - Rollover requires the current final term to have ended, a planned destination session, and a placement decision for each eligible student. The preview must match the confirmed operation. Rollover retains historical enrollments and assignments and creates the next placements in a transaction.
 - Super Admins can filter and inspect audit events at `/api/admin/audit`. The details response masks credential and contact fields.

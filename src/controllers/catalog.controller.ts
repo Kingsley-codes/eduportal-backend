@@ -160,7 +160,21 @@ export const listAssignments: RequestHandler = async (req, res) => {
   const items = await TeacherAssignment.find({ sessionId, termId })
     .sort({ current: -1, createdAt: -1 })
     .lean();
-  res.json({ status: "success", data: items });
+  const teachers = await Teacher.find({
+    _id: { $in: items.map((item) => item.teacherId) },
+  })
+    .select("email")
+    .lean();
+  const emails = new Map(
+    teachers.map((teacher) => [String(teacher._id), teacher.email]),
+  );
+  res.json({
+    status: "success",
+    data: items.map((item) => ({
+      ...item,
+      teacherEmail: emails.get(String(item.teacherId)),
+    })),
+  });
 };
 
 export const setAssignment: RequestHandler = async (req, res) => {

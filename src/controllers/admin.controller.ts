@@ -19,7 +19,6 @@ import {
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { requireEmailConfiguration } from "../services/email.service.js";
 import { createAuthHandlers } from "./auth.controller.js";
-import { studentAccountFilter } from "../services/family.service.js";
 
 export const auth = createAuthHandlers("admin");
 
@@ -199,7 +198,6 @@ export function updateAccount(
     await mongoose.connection.transaction(async (session) => {
       const Model = modelFor(category);
       const account = await Model.findById(req.params.id)
-        .where(category === "student" ? studentAccountFilter : {})
         .select("+password +sessionVersion")
         .session(session);
       check(account, "Account not found", 404);
@@ -312,12 +310,16 @@ export function resendAccountInvitation(
         fixedCategory ?? (req.params.category as "admin" | "teacher");
       const account = await modelFor(category)
         .findById(req.params.id)
-        .where(category === "student" ? studentAccountFilter : {})
-        .select("+sessionVersion")
+        .select("+sessionVersion +password")
         .session(session);
       check(
         account?.status === "pending",
         "Only pending accounts can be invited",
+        409,
+      );
+      check(
+        category !== "student" || !account.password,
+        "Activate this registered student from their account details",
         409,
       );
       // Contend with setup/reset/status changes before invalidating the old invitation.

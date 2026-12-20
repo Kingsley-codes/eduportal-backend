@@ -11,7 +11,6 @@ import {
   familyPhone,
   linkedStudentStatuses,
   lookupStudent,
-  studentAccountFilter,
   studentSummary,
 } from "../services/family.service.js";
 import { updateOwnProfile } from "../services/profile.service.js";
@@ -104,7 +103,6 @@ export const listOwnChildren: RequestHandler = async (req, res) => {
   const students = await Student.find({
     _id: { $in: parent.children },
     status: { $in: linkedStudentStatuses },
-    ...studentAccountFilter,
   })
     .select(studentSummary)
     .lean();

@@ -24,13 +24,6 @@ import {
   previewRollover,
   executeRollover,
 } from "../controllers/sessions.controller.js";
-import {
-  admissionDetail,
-  approveAdmission,
-  correctAdmission,
-  listAdmissions,
-  rejectAdmission,
-} from "../controllers/admin-admissions.controller.js";
 import { auditDetail, listAudit } from "../controllers/audit.controller.js";
 import {
   changeFeeStatus,
@@ -42,7 +35,6 @@ import {
 const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
 const records = requireRole(["superadmin", "records"]);
-const admissions = requireRole(["superadmin", "admissions"]);
 const placement = requireRole(["superadmin", "admissions", "records"]);
 const finance = requireRole(["superadmin", "finance"]);
 
@@ -132,13 +124,6 @@ router.post(
   previewRollover,
 );
 router.post("/academics/rollover", adminAuthenticate, records, executeRollover);
-
-router.use("/admissions", adminAuthenticate, admissions);
-router.get("/admissions", listAdmissions);
-router.get("/admissions/:id", admissionDetail);
-router.patch("/admissions/:id", correctAdmission);
-router.post("/admissions/:id/approve", approveAdmission);
-router.post("/admissions/:id/reject", rejectAdmission);
 
 router.use("/audit", adminAuthenticate, superOnly);
 router.get("/audit", listAudit);

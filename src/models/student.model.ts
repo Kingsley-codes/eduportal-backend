@@ -39,23 +39,6 @@ const ContactSchema = new Schema({
   },
 });
 
-const admissionSchema = new Schema({
-  _id: { type: Schema.Types.ObjectId, required: true },
-  status: {
-    type: String,
-    enum: ["pending", "approved", "rejected"],
-    required: true,
-  },
-  levelId: { type: Schema.Types.ObjectId, required: true },
-  departmentId: { type: Schema.Types.ObjectId, default: null },
-  passwordHash: { type: String, select: false },
-  submittedAt: { type: Date, required: true },
-  version: { type: Number, default: 0, required: true },
-  reviewedBy: Schema.Types.ObjectId,
-  reviewedAt: Date,
-  reason: String,
-});
-
 const studentSchema = new Schema(
   {
     StudentID: accountIdField("student"),
@@ -90,12 +73,7 @@ const studentSchema = new Schema(
       url: { type: String },
       format: { type: String },
     },
-    class: {
-      type: String,
-      required: function (this: { status?: string; admission?: unknown }) {
-        return this.status !== "pending" || !this.admission;
-      },
-    },
+    class: String,
     levelId: Schema.Types.ObjectId,
     department: { type: String, trim: true },
     address: { type: String, trim: true },
@@ -135,7 +113,6 @@ const studentSchema = new Schema(
       enum: ["active", "pending", "suspended", "expelled"],
       default: "pending",
     },
-    admission: { type: admissionSchema, select: false },
     sessionVersion: {
       type: Number,
       default: 0,
@@ -148,9 +125,6 @@ const studentSchema = new Schema(
     timestamps: true,
   },
 );
-
-studentSchema.index({ "admission._id": 1 }, { unique: true, sparse: true });
-studentSchema.index({ "admission.status": 1, "admission.submittedAt": -1 });
 
 studentSchema.pre("validate", function () {
   if (this.status !== "active" || (!this.isNew && !this.isModified("status")))

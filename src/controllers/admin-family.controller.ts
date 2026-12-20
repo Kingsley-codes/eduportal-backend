@@ -1,14 +1,20 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
+import { v2 as cloudinary } from "cloudinary";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
-import { ClassLevel, Department } from "../models/academics.model.js";
+import {
+  ClassLevel,
+  Department,
+  Enrollment,
+} from "../models/academics.model.js";
 import { writeAcademicContext } from "../services/academics.service.js";
-import { EmailJob, StatusHistory } from "../models/platform.model.js";
+import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import { check, fields, text } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
+import { configurePrivateMedia } from "../services/media.service.js";
 import { studentContacts } from "../services/student-contacts.service.js";
 import {
   escapeRegex,
@@ -17,7 +23,6 @@ import {
   familyPhone,
   recordId,
   reserveGuardianSlot,
-  studentAccountFilter,
   studentSummary,
 } from "../services/family.service.js";
 
@@ -50,8 +55,7 @@ export function listFamilyAccounts(category: Category): RequestHandler {
       Number.isSafeInteger(page) && page >= 1 && page <= 100000,
       "Invalid page",
     );
-    const filter: Record<string, unknown> =
-      category === "student" ? { ...studentAccountFilter } : {};
+    const filter: Record<string, unknown> = {};
     if (req.query.status) {
       check(
         ["active", "pending", "suspended", "expelled"].includes(
@@ -63,6 +67,52 @@ export function listFamilyAccounts(category: Category): RequestHandler {
     }
     if (category === "parent" && req.query.pending === "true") {
       filter["pendingChildren.0"] = { $exists: true };
+    }
+    if (category === "student") {
+      const { levelId, armId, departmentId } = req.query;
+      check(levelId || (!armId && !departmentId), "Choose a class level first");
+      if (levelId) {
+        const id = recordId(levelId);
+        const level = await ClassLevel.findById(id).select("name").lean();
+        check(level, "Choose a class level");
+        const classMatch = [
+          { levelId: id },
+          { levelId: null, class: new RegExp(`^${escapeRegex(level.name)}$`, "i") },
+        ];
+        if (armId || departmentId) {
+          const arm = armId ? recordId(armId) : undefined;
+          const departmentIdValue = departmentId ? recordId(departmentId) : undefined;
+          const school = await School.findById("school")
+            .select("activeSessionId")
+            .lean();
+          const sessionId = school?.activeSessionId;
+          const students = sessionId
+            ? await Enrollment.distinct("studentId", {
+                sessionId,
+                levelId: id,
+                ...(arm && { armId: arm }),
+                ...(departmentIdValue && { departmentId: departmentIdValue }),
+              })
+            : [];
+          const matches: Record<string, unknown>[] = [{ _id: { $in: students } }];
+          if (!arm && departmentIdValue) {
+            const department = await Department.findOne({ _id: departmentIdValue, levelIds: id })
+              .select("name")
+              .lean();
+            if (department) {
+              const enrolled = sessionId ? await Enrollment.distinct("studentId", { sessionId, levelId: id }) : [];
+              matches.push({
+                _id: { $nin: enrolled },
+                department: department.name,
+                $or: classMatch,
+              });
+            }
+          }
+          filter.$or = matches;
+        } else {
+          filter.$or = classMatch;
+        }
+      }
     }
     if (req.query.q) {
       const terms = text(req.query.q, "Search", 201).split(/\s+/);
@@ -94,6 +144,18 @@ export function listFamilyAccounts(category: Category): RequestHandler {
         .lean(),
       Model.countDocuments(filter),
     ]);
+    const pendingIds = category === "student"
+      ? items.filter((item) => item.status === "pending").map((item) => item._id)
+      : [];
+    const readyToActivate = new Set(
+      (pendingIds.length
+        ? await Student.distinct("_id", {
+            _id: { $in: pendingIds },
+            status: "pending",
+            password: { $type: "string", $ne: "" },
+          })
+        : []).map(String),
+    );
     res.json({
       status: "success",
       data: {
@@ -105,6 +167,7 @@ export function listFamilyAccounts(category: Category): RequestHandler {
             ...(category === "student"
               ? {
                   StudentID: account.StudentID ?? studentID ?? account.customId,
+                  canActivate: readyToActivate.has(String(item._id)),
                 }
               : {}),
             ...(category === "parent"
@@ -200,31 +263,13 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
             levelId: classLevel._id,
             ...(department ? { department: department.name } : {}),
           };
-          check(
-            !(await Student.exists({
-              email: person.email,
-              "admission.status": "pending",
-            }).session(session)),
-            "Review the pending admission application for this email first",
-            409,
-          );
         }
         const children = [];
         for (const childId of childIds) {
           children.push(await reserveGuardianSlot(childId, session, true));
         }
         const Model = modelFor(category);
-        const rejected =
-          category === "student"
-            ? await Model.findOne({
-                email: person.email,
-                status: "pending",
-                class: { $exists: false },
-                "admission.status": "rejected",
-              }).session(session)
-            : null;
-        const account = rejected ?? new Model(person);
-        account.set({
+        const account = new Model({
           ...person,
           ...(category === "student"
             ? { ...student, ...invitedPlacement }
@@ -283,17 +328,14 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const id = recordId(req.params.id);
     const extras =
       category === "student"
-        ? "class department dateOfBirth address contact secondContact studentID"
+        ? "class department dateOfBirth gender previousSchool address contact secondContact studentID profilePhoto +password"
         : "children pendingChildren";
     const account = await modelFor(category)
-      .findOne({
-        _id: id,
-        ...(category === "student" ? studentAccountFilter : {}),
-      })
+      .findById(id)
       .select(`${accountSummary} ${accountIdFields[category]} phone ${extras}`)
       .lean();
     check(account, "Account not found", 404);
-    const { children, pendingChildren, studentID, ...details } =
+    const { children, pendingChildren, studentID, password, profilePhoto, ...details } =
       account as typeof account & {
         children?: mongoose.Types.ObjectId[];
         pendingChildren?: mongoose.Types.ObjectId[];
@@ -321,13 +363,30 @@ export function familyAccountDetail(category: Category): RequestHandler {
         : [],
     ]);
     const pendingIds = new Set(pendingChildren?.map(String));
+    let photoUrl: string | null = null;
+    if (category === "student" && profilePhoto?.publicId) {
+      configurePrivateMedia();
+      photoUrl = cloudinary.utils.private_download_url(
+        profilePhoto.publicId,
+        profilePhoto.format ?? "jpg",
+        {
+          type: "authenticated",
+          resource_type: "image",
+          expires_at: Math.floor(Date.now() / 1000) + 300,
+        },
+      );
+    }
     res.json({
       status: "success",
       data: {
         account: {
           ...exposeAccountId(details, category),
           ...(category === "student"
-            ? { StudentID: details.StudentID ?? studentID ?? details.customId }
+            ? {
+                StudentID: details.StudentID ?? studentID ?? details.customId,
+                canActivate: account.status === "pending" && Boolean(password),
+                photoUrl,
+              }
             : {}),
         },
         history,

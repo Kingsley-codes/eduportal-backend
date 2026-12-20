@@ -237,7 +237,7 @@ export const activateTerm: RequestHandler = async (req, res) => {
 async function eligibleStudents(session: ClientSession | null = null) {
   return Student.find({ status: { $in: ["active", "suspended"] } })
     .select(
-      "firstName lastName StudentID studentID status class levelId department",
+      "firstName lastName email StudentID studentID status class levelId department",
     )
     .sort({ _id: 1 })
     .session(session)
@@ -560,10 +560,20 @@ async function rolloverPlan(
     });
   }
   const preview = hashToken(JSON.stringify({ from, to, moves, blockers }));
+  const studentsById = new Map(
+    students.map((student) => [String(student._id), student]),
+  );
   return {
     preview,
     blockers,
-    moves,
+    moves: moves.map((move) => {
+      const student = studentsById.get(String(move.studentId));
+      return {
+        ...move,
+        studentCode: student?.StudentID ?? student?.studentID,
+        email: student?.email,
+      };
+    }),
     termId: first._id,
     fromSessionId: fromId,
     toSessionId: toId,

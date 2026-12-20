@@ -353,7 +353,7 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
   const students = await Student.find({
     _id: { $in: items.map((item) => item.studentId) },
   })
-    .select("firstName lastName StudentID studentID")
+    .select("firstName lastName email StudentID studentID")
     .lean();
   const byStudent = new Map(students.map((item) => [String(item._id), item]));
   res.json({

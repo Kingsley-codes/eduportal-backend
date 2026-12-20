@@ -1,17 +1,15 @@
 import { Router } from "express";
 import multer from "multer";
 import {
-  applicationStatus,
-  registerStudent,
-  registrationOptions,
-} from "../controllers/student-admissions.controller.js";
-import {
   registrationLimiter,
   applicationStatusLimiter,
 } from "../middleware/rateLimit.js";
 import { studentAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
   listOwnFeeAssessments,
+  registerStudent,
+  registrationOptions,
+  registrationStatus,
   updateProfile,
 } from "../controllers/student.controller.js";
 
@@ -28,7 +26,7 @@ router.post(
   applicationUpload,
   registerStudent,
 );
-router.post("/application/status", applicationStatusLimiter, applicationStatus);
+router.post("/application/status", applicationStatusLimiter, registrationStatus);
 router.get("/fees", studentAuthenticate, listOwnFeeAssessments);
 
 // Lets a signed-in student update their own name or phone number.

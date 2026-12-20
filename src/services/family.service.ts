@@ -8,14 +8,6 @@ export const studentSummary =
   "firstName lastName class department StudentID studentID status";
 export const linkableStudentStatuses = ["active", "suspended"] as const;
 export const linkedStudentStatuses = [...linkableStudentStatuses, "pending"] as const;
-export const studentAccountFilter = {
-  $nor: [
-    {
-      class: { $exists: false },
-      "admission.status": { $in: ["pending", "rejected"] as const },
-    },
-  ],
-};
 
 export function recordId(value: unknown) {
   check(mongoose.isObjectIdOrHexString(value), "Invalid account ID");
@@ -61,7 +53,7 @@ export async function reserveGuardianSlot(
   // Updating this student serializes simultaneous claims across different parents.
   const roster = allowPending ? linkedStudentStatuses : linkableStudentStatuses;
   const student = await Student.findOneAndUpdate(
-    { _id: studentId, status: { $in: roster }, ...studentAccountFilter },
+    { _id: studentId, status: { $in: roster } },
     { $inc: { familyLinkRevision: 1 } },
     { session, timestamps: false },
   ).lean();
