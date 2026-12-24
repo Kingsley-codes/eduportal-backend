@@ -180,30 +180,44 @@ test("staff invitation, setup, single use and audit are transactional", async ()
   assert.equal(await AuditLog.countDocuments({ targetId: id }), 2);
   assert.equal(await StatusHistory.countDocuments({ accountId: id }), 2);
 });
-test("audit IDs are stored independently and backfill preserves assigned IDs", async () => {
+test("audit IDs use the short staff ID format and backfill preserves matching IDs", async () => {
+  const shortAuditId = /^AUD-[A-Z0-9]{10}$/;
   const current = await AuditLog.create({ action: "new audit event" });
-  assert.match(current.customId, /^AUD-[A-F0-9]{32}$/);
+  assert.match(current.customId, shortAuditId);
   assert.equal((await AuditLog.findById(current._id))?.customId, current.customId);
 
   const oldId = new mongoose.Types.ObjectId();
   const oldReference = `AUD-${BigInt(`0x${oldId.toHexString()}`).toString(36).toUpperCase()}`;
   const missingId = new mongoose.Types.ObjectId();
+  const longId = new mongoose.Types.ObjectId();
   await AuditLog.collection.insertMany([
     { _id: oldId, action: "legacy derived ID", customId: oldReference },
     { _id: missingId, action: "legacy missing ID" },
+    {
+      _id: longId,
+      action: "legacy UUID reference",
+      customId: "AUD-550E8400E29B41D4A716446655440000",
+    },
   ]);
 
   await backfillAuditReferences();
   const derivedReplaced = (await AuditLog.findById(oldId))?.customId;
   const missingAssigned = (await AuditLog.findById(missingId))?.customId;
-  assert.ok(derivedReplaced && missingAssigned);
-  assert.match(derivedReplaced, /^AUD-[A-F0-9]{32}$/);
-  assert.match(missingAssigned, /^AUD-[A-F0-9]{32}$/);
-  assert.equal(new Set([current.customId, derivedReplaced, missingAssigned]).size, 3);
+  const longReplaced = (await AuditLog.findById(longId))?.customId;
+  assert.ok(derivedReplaced && missingAssigned && longReplaced);
+  const assigned = [
+    current.customId,
+    derivedReplaced,
+    missingAssigned,
+    longReplaced,
+  ];
+  assigned.forEach((id) => assert.match(id, shortAuditId));
+  assert.equal(new Set(assigned).size, assigned.length);
 
   await backfillAuditReferences();
   assert.equal((await AuditLog.findById(oldId))?.customId, derivedReplaced);
   assert.equal((await AuditLog.findById(missingId))?.customId, missingAssigned);
+  assert.equal((await AuditLog.findById(longId))?.customId, longReplaced);
   assert.equal((await AuditLog.findById(current._id))?.customId, current.customId);
 });
 

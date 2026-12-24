@@ -42,8 +42,12 @@ function randomSuffix(length: number): string {
   ).join("");
 }
 
+export function newPrefixedId(prefix: string) {
+  return `${prefix}-${randomSuffix(10)}`;
+}
+
 export function newAccountId(category: Exclude<PrincipalType, "student">) {
-  return `${prefixes[category]}-${randomSuffix(10)}`;
+  return newPrefixedId(prefixes[category]);
 }
 
 export function studentIdYear(studentID?: string | null): number | undefined {
