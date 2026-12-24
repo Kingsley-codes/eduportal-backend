@@ -16,6 +16,7 @@ import {
 } from "./models/academics.model.js";
 import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
 import { migrateStudents } from "./services/student-migration.js";
+import AuditLog, { backfillAuditReferences } from "./models/audit.log.model.js";
 
 const PORT = process.env.PORT || 4000;
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -30,6 +31,7 @@ try {
   await Promise.all(
     [
       AcademicRevision,
+      AuditLog,
       AcademicSession,
       ClassArm,
       ClassLevel,
@@ -43,6 +45,7 @@ try {
     ].map((model) => model.init()),
   );
   await migrateStudents();
+  await backfillAuditReferences();
   console.log("MongoDB Connected Successfully");
 } catch (error) {
   console.error("Application initialization error:", error);

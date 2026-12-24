@@ -99,9 +99,10 @@ export function placementInput(body: Record<string, unknown>) {
 
 export async function validatePlacement(
   placement: ReturnType<typeof placementInput>,
-  session: ClientSession,
+  session: ClientSession | null,
+  allowGeneralLevelOnly = false,
 ) {
-  const { levelId, armId, departmentId } = placement;
+  const { levelId, armId } = placement;
   const level = await ClassLevel.findOne({ _id: levelId, active: true })
     .session(session)
     .lean();
@@ -115,18 +116,14 @@ export async function validatePlacement(
     check(arm, "Select an active class arm in the chosen level", 409);
   } else {
     check(
-      !(await ClassArm.exists({ active: true, levelId }).session(session)),
+      !level.usesDepartments &&
+        (allowGeneralLevelOnly ||
+          !(await ClassArm.exists({ active: true, levelId }).session(session))),
       "Select a class arm for this level",
       409,
     );
   }
-  check(
-    Boolean(departmentId) === level.usesDepartments,
-    level.usesDepartments
-      ? "Select a department"
-      : "This class level does not use departments",
-    409,
-  );
+  const departmentId = level.usesDepartments ? arm?.departmentId : null;
   const department = departmentId
     ? await Department.findOne({
         _id: departmentId,
@@ -137,12 +134,19 @@ export async function validatePlacement(
         .lean()
     : null;
   check(
-    !departmentId || department,
-    "That department is unavailable for the selected level",
+    !level.usesDepartments || department,
+    "The selected class needs an active department for this level",
+    409,
+  );
+  check(
+    !placement.departmentId || departmentId?.equals(placement.departmentId),
+    "The department must match the selected class",
     409,
   );
   return {
-    ...placement,
+    levelId,
+    armId,
+    departmentId: department?._id ?? null,
     className: arm ? `${level.name} ${arm.name}` : level.name,
     departmentName: department?.name ?? "",
   };

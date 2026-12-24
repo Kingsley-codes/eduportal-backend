@@ -31,6 +31,7 @@ const arm = new Schema(
   {
     ...named,
     levelId: { type: objectId, required: true, immutable: true },
+    departmentId: { type: objectId, default: null },
     revision: { type: Number, default: 0, select: false },
   },
   { timestamps: true },

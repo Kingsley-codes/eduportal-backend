@@ -24,7 +24,11 @@ import {
   previewRollover,
   executeRollover,
 } from "../controllers/sessions.controller.js";
-import { auditDetail, listAudit } from "../controllers/audit.controller.js";
+import {
+  auditDetail,
+  auditFilters,
+  listAudit,
+} from "../controllers/audit.controller.js";
 import {
   changeFeeStatus,
   listFeeAssessments,
@@ -127,6 +131,7 @@ router.post("/academics/rollover", adminAuthenticate, records, executeRollover);
 
 router.use("/audit", adminAuthenticate, superOnly);
 router.get("/audit", listAudit);
+router.get("/audit/filters", auditFilters);
 router.get("/audit/:id", auditDetail);
 
 router.use("/fees", adminAuthenticate, finance);

@@ -4,12 +4,12 @@ import { v2 as cloudinary } from "cloudinary";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
+import { ClassArm, ClassLevel, Enrollment } from "../models/academics.model.js";
 import {
-  ClassLevel,
-  Department,
-  Enrollment,
-} from "../models/academics.model.js";
-import { writeAcademicContext } from "../services/academics.service.js";
+  placementInput,
+  validatePlacement,
+  writeAcademicContext,
+} from "../services/academics.service.js";
 import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import { check, fields, text } from "../helpers/platform.js";
@@ -77,11 +77,20 @@ export function listFamilyAccounts(category: Category): RequestHandler {
         check(level, "Choose a class level");
         const classMatch = [
           { levelId: id },
-          { levelId: null, class: new RegExp(`^${escapeRegex(level.name)}$`, "i") },
+          {
+            levelId: null,
+            class: new RegExp(`^${escapeRegex(level.name)}$`, "i"),
+          },
         ];
         if (armId || departmentId) {
-          const arm = armId ? recordId(armId) : undefined;
-          const departmentIdValue = departmentId ? recordId(departmentId) : undefined;
+          const classes = await ClassArm.find({
+            levelId: id,
+            ...(armId && { _id: recordId(armId) }),
+            ...(departmentId && { departmentId: recordId(departmentId) }),
+          })
+            .select("_id")
+            .lean();
+          const arms = classes.map(({ _id }) => _id);
           const school = await School.findById("school")
             .select("activeSessionId")
             .lean();
@@ -90,25 +99,13 @@ export function listFamilyAccounts(category: Category): RequestHandler {
             ? await Enrollment.distinct("studentId", {
                 sessionId,
                 levelId: id,
-                ...(arm && { armId: arm }),
-                ...(departmentIdValue && { departmentId: departmentIdValue }),
+                armId: { $in: arms },
               })
             : [];
-          const matches: Record<string, unknown>[] = [{ _id: { $in: students } }];
-          if (!arm && departmentIdValue) {
-            const department = await Department.findOne({ _id: departmentIdValue, levelIds: id })
-              .select("name")
-              .lean();
-            if (department) {
-              const enrolled = sessionId ? await Enrollment.distinct("studentId", { sessionId, levelId: id }) : [];
-              matches.push({
-                _id: { $nin: enrolled },
-                department: department.name,
-                $or: classMatch,
-              });
-            }
-          }
-          filter.$or = matches;
+          filter.$or = [
+            { _id: { $in: students } },
+            { levelId: id, armId: { $in: arms } },
+          ];
         } else {
           filter.$or = classMatch;
         }
@@ -144,9 +141,12 @@ export function listFamilyAccounts(category: Category): RequestHandler {
         .lean(),
       Model.countDocuments(filter),
     ]);
-    const pendingIds = category === "student"
-      ? items.filter((item) => item.status === "pending").map((item) => item._id)
-      : [];
+    const pendingIds =
+      category === "student"
+        ? items
+            .filter((item) => item.status === "pending")
+            .map((item) => item._id)
+        : [];
     const readyToActivate = new Set(
       (pendingIds.length
         ? await Student.distinct("_id", {
@@ -154,7 +154,8 @@ export function listFamilyAccounts(category: Category): RequestHandler {
             status: "pending",
             password: { $type: "string", $ne: "" },
           })
-        : []).map(String),
+        : []
+      ).map(String),
     );
     res.json({
       status: "success",
@@ -191,6 +192,7 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
         ? [
             ...identityFields,
             "levelId",
+            "armId",
             "class",
             "department",
             "address",
@@ -244,24 +246,25 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
             .session(session)
             .lean();
           check(classLevel, "Choose an active class level", 409);
-          const department =
-            departmentName &&
-            (await Department.findOne({
-              key: departmentName.toLowerCase(),
-              active: true,
-              levelIds: classLevel._id,
-            })
-              .session(session)
-              .lean());
+          const target = await validatePlacement(
+            placementInput({ levelId: classLevel._id, armId: req.body.armId }),
+            session,
+            true,
+          );
           check(
-            !departmentName || (classLevel.usesDepartments && department),
-            "Choose an active department for this class level",
+            !departmentName ||
+              departmentName.toLowerCase() ===
+                target.departmentName.toLowerCase(),
+            "The department must match the selected class",
             409,
           );
           invitedPlacement = {
-            class: classLevel.name,
-            levelId: classLevel._id,
-            ...(department ? { department: department.name } : {}),
+            class: target.className,
+            levelId: target.levelId,
+            armId: target.armId,
+            ...(target.departmentName
+              ? { department: target.departmentName }
+              : {}),
           };
         }
         const children = [];
@@ -335,11 +338,17 @@ export function familyAccountDetail(category: Category): RequestHandler {
       .select(`${accountSummary} ${accountIdFields[category]} phone ${extras}`)
       .lean();
     check(account, "Account not found", 404);
-    const { children, pendingChildren, studentID, password, profilePhoto, ...details } =
-      account as typeof account & {
-        children?: mongoose.Types.ObjectId[];
-        pendingChildren?: mongoose.Types.ObjectId[];
-      };
+    const {
+      children,
+      pendingChildren,
+      studentID,
+      password,
+      profilePhoto,
+      ...details
+    } = account as typeof account & {
+      children?: mongoose.Types.ObjectId[];
+      pendingChildren?: mongoose.Types.ObjectId[];
+    };
     const [history, delivery, students, parents] = await Promise.all([
       StatusHistory.find({ accountId: id, category })
         .sort({ createdAt: -1 })

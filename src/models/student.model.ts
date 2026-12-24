@@ -75,6 +75,7 @@ const studentSchema = new Schema(
     },
     class: String,
     levelId: Schema.Types.ObjectId,
+    armId: Schema.Types.ObjectId,
     department: { type: String, trim: true },
     address: { type: String, trim: true },
     phone: { type: String, trim: true },

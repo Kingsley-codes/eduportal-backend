@@ -237,7 +237,7 @@ export const activateTerm: RequestHandler = async (req, res) => {
 async function eligibleStudents(session: ClientSession | null = null) {
   return Student.find({ status: { $in: ["active", "suspended"] } })
     .select(
-      "firstName lastName email StudentID studentID status class levelId department",
+      "firstName lastName email StudentID studentID status class levelId armId department",
     )
     .sort({ _id: 1 })
     .session(session)
@@ -274,20 +274,26 @@ function missingPlacement(
   if (!student.class?.trim() || !enrollment.className?.trim())
     missing.push("Class");
   const arms = catalog.arms.filter(({ levelId }) => levelId.equals(level._id));
-  if (
-    (arms.length || enrollment.armId) &&
-    !arms.some(({ _id }) => _id.equals(enrollment.armId))
-  ) {
+  const arm = arms.find(({ _id }) => _id.equals(enrollment.armId));
+  if ((level.usesDepartments || arms.length || enrollment.armId) && !arm) {
     missing.push("Class arm");
   }
   if (
     level.usesDepartments &&
     (!student.department?.trim() ||
       !catalog.departments.some(
-        ({ _id, levelIds }) =>
+        ({ _id, levelIds, name }) =>
+          _id.equals(arm?.departmentId) &&
           _id.equals(enrollment.departmentId) &&
+          name === student.department &&
           levelIds.some((id) => id.equals(level._id)),
       ))
+  ) {
+    missing.push("Department");
+  }
+  if (
+    !level.usesDepartments &&
+    (enrollment.departmentId || student.department)
   ) {
     missing.push("Department");
   }
@@ -382,6 +388,7 @@ export const placeStudent: RequestHandler = async (req, res) => {
       {
         class: target.className,
         levelId: target.levelId,
+        armId: target.armId,
         department: target.departmentName,
       },
       { session },
@@ -531,15 +538,15 @@ async function rolloverPlan(
     }
     const level = levels.get(String(promotion.levelId));
     const arm = arms.get(String(promotion.armId));
-    const department =
-      promotion.departmentId && departments.get(String(promotion.departmentId));
+    const department = level?.usesDepartments
+      ? departments.get(String(arm?.departmentId))
+      : undefined;
     if (
       !level ||
       (promotion.armId
         ? !arm?.levelId.equals(level._id)
-        : levelsWithArms.has(String(level._id))) ||
-      Boolean(promotion.departmentId) !== level.usesDepartments ||
-      (promotion.departmentId &&
+        : level.usesDepartments || levelsWithArms.has(String(level._id))) ||
+      (level.usesDepartments &&
         !department?.levelIds.some((levelId) => levelId.equals(level._id)))
     ) {
       blockers.push(
@@ -643,15 +650,22 @@ export const executeRollover: RequestHandler = async (req, res) => {
         { session },
       );
       await Student.bulkWrite(
-        plan.moves.map(({ studentId, levelId, className, departmentName }) => ({
-          updateOne: {
-            filter: { _id: studentId },
-            update: {
-              $set: { class: className, levelId, department: departmentName },
-              $inc: { __v: 1 },
+        plan.moves.map(
+          ({ studentId, levelId, armId, className, departmentName }) => ({
+            updateOne: {
+              filter: { _id: studentId },
+              update: {
+                $set: {
+                  class: className,
+                  levelId,
+                  armId,
+                  department: departmentName,
+                },
+                $inc: { __v: 1 },
+              },
             },
-          },
-        })),
+          }),
+        ),
         { session },
       );
     }

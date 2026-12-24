@@ -1,5 +1,5 @@
 import type { RequestHandler } from "express";
-import AuditLog from "../models/audit.log.model.js";
+import AuditLog, { auditReference } from "../models/audit.log.model.js";
 import Admin from "../models/admin.model.js";
 import { check, text } from "../helpers/platform.js";
 import { escapeRegex, recordId } from "../services/family.service.js";
@@ -21,14 +21,59 @@ function redact(value: unknown): unknown {
   );
 }
 
+function auditDates(query: Record<string, unknown>) {
+  if (!query.period || query.period === "custom") {
+    return {
+      from: query.from ? dateOnly(query.from, "Start date") : null,
+      to: query.to ? dateOnly(query.to, "End date") : null,
+    };
+  }
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const day = now.getUTCDate();
+  const monday = day - ((now.getUTCDay() + 6) % 7);
+  const date = (month: number, day: number) =>
+    new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+  switch (query.period) {
+    case "today":
+      return { from: date(month, day), to: date(month, day) };
+    case "yesterday":
+      return { from: date(month, day - 1), to: date(month, day - 1) };
+    case "this-week":
+      return { from: date(month, monday), to: date(month, monday + 6) };
+    case "last-week":
+      return { from: date(month, monday - 7), to: date(month, monday - 1) };
+    case "this-month":
+      return { from: date(month, 1), to: date(month + 1, 0) };
+    case "last-month":
+      return { from: date(month - 1, 1), to: date(month, 0) };
+    default:
+      check(false, "Invalid audit period");
+  }
+}
+
+export const auditFilters: RequestHandler = async (_req, res) => {
+  const [actions, records] = await Promise.all([
+    AuditLog.distinct("action"),
+    AuditLog.distinct("targetType"),
+  ]);
+  res.json({
+    status: "success",
+    data: {
+      actions: actions.filter(Boolean).sort(),
+      records: records.filter(Boolean).sort(),
+    },
+  });
+};
+
 export const listAudit: RequestHandler = async (req, res) => {
   const page = Number(req.query.page ?? 1);
   check(
     Number.isSafeInteger(page) && page > 0 && page <= 100000,
     "Invalid page",
   );
-  const from = req.query.from ? dateOnly(req.query.from, "Start date") : null;
-  const to = req.query.to ? dateOnly(req.query.to, "End date") : null;
+  const { from, to } = auditDates(req.query);
   check(
     !from || !to || from <= to,
     "The end date must be on or after the start date",
@@ -47,12 +92,16 @@ export const listAudit: RequestHandler = async (req, res) => {
     ...(req.query.targetType
       ? { targetType: text(req.query.targetType, "Record type", 60) }
       : {}),
+    ...(req.query.action
+      ? { action: text(req.query.action, "Action", 120) }
+      : {}),
     ...(req.query.actor ? { admin: recordId(req.query.actor) } : {}),
     ...(req.query.target ? { targetId: recordId(req.query.target) } : {}),
     ...(search
       ? {
           $or: [
             { action: search },
+            { customId: search },
             { targetType: search },
             { admin: { $in: actors.map(({ _id }) => _id) } },
           ],
@@ -69,7 +118,7 @@ export const listAudit: RequestHandler = async (req, res) => {
   };
   const [entries, total] = await Promise.all([
     AuditLog.find(filter)
-      .select("admin userId action targetType targetId timestamp")
+      .select("customId admin userId action targetType targetId timestamp")
       .sort({ timestamp: -1, _id: -1 })
       .skip((page - 1) * 25)
       .limit(25)
@@ -79,18 +128,32 @@ export const listAudit: RequestHandler = async (req, res) => {
   ]);
   res.json({
     status: "success",
-    data: { items: entries, page, total, pageSize: 25 },
+    data: {
+      items: entries.map((entry) => ({
+        ...entry,
+        customId: entry.customId ?? auditReference(entry._id),
+      })),
+      page,
+      total,
+      pageSize: 25,
+    },
   });
 };
 
 export const auditDetail: RequestHandler = async (req, res) => {
   const event = await AuditLog.findById(recordId(req.params.id))
-    .select("admin userId action targetType targetId timestamp details")
+    .select(
+      "customId admin userId action targetType targetId timestamp details",
+    )
     .populate("admin", "firstName lastName adminID")
     .lean();
   check(event, "Audit event not found", 404);
   res.json({
     status: "success",
-    data: { ...event, details: redact(event.details) },
+    data: {
+      ...event,
+      customId: event.customId ?? auditReference(event._id),
+      details: redact(event.details),
+    },
   });
 };

@@ -1,15 +1,18 @@
-import mongoose from "mongoose";
+import mongoose, { type ClientSession, type Types } from "mongoose";
 import type { RequestHandler } from "express";
 import {
   AcademicSession,
   ClassArm,
   ClassLevel,
   Department,
+  Enrollment,
   Subject,
   TeacherAssignment,
 } from "../models/academics.model.js";
 import Teacher from "../models/teacher.model.js";
+import Student from "../models/student.model.js";
 import { School } from "../models/platform.model.js";
+import { exposeAccountId } from "../helpers/accountId.js";
 import { check, fields, text } from "../helpers/platform.js";
 import { recordId } from "../services/family.service.js";
 import {
@@ -17,6 +20,7 @@ import {
   requireVersion,
   resolveTerm,
   schoolDate,
+  validatePlacement,
   writeAcademicContext,
 } from "../services/academics.service.js";
 
@@ -52,13 +56,39 @@ type CatalogRecord = {
   key: string;
   active: boolean;
   levelId?: mongoose.Types.ObjectId;
+  departmentId?: mongoose.Types.ObjectId | null;
 };
+
+async function updateClassDepartments(
+  armIds: Types.ObjectId[],
+  department: { _id: Types.ObjectId; name: string } | null,
+  sessionId: Types.ObjectId | null | undefined,
+  session: ClientSession,
+) {
+  const armId = { $in: armIds };
+  const departmentName = department?.name ?? "";
+  let studentIds: Types.ObjectId[] = [];
+  if (sessionId) {
+    const scope = { sessionId, armId };
+    studentIds = await Enrollment.distinct("studentId", scope).session(session);
+    await Enrollment.updateMany(
+      scope,
+      { departmentId: department?._id ?? null, departmentName },
+      { session },
+    );
+  }
+  await Student.updateMany(
+    { $or: [{ _id: { $in: studentIds } }, { armId }] },
+    { department: departmentName },
+    { session },
+  );
+}
 
 export function saveCatalog(kind: Kind): RequestHandler {
   return async (req, res) => {
     const extras = {
       levels: ["usesDepartments"],
-      classes: ["levelId"],
+      classes: ["levelId", "departmentId"],
       departments: ["levelIds"],
       subjects: ["code"],
     };
@@ -70,7 +100,7 @@ export function saveCatalog(kind: Kind): RequestHandler {
     const Model = catalogs[kind] as unknown as mongoose.Model<CatalogRecord>;
     const result = await mongoose.connection.transaction(async (session) => {
       // Placement validation and catalog changes use the same transaction guard.
-      await writeAcademicContext(session);
+      const school = await writeAcademicContext(session);
       const before = id
         ? await Model.findById(id).session(session).lean()
         : null;
@@ -82,7 +112,23 @@ export function saveCatalog(kind: Kind): RequestHandler {
           typeof req.body.usesDepartments === "boolean",
           "Specify whether this level uses departments",
         );
-        extra = { usesDepartments: req.body.usesDepartments };
+        const { usesDepartments } = req.body;
+        if (
+          before &&
+          "usesDepartments" in before &&
+          before.usesDepartments !== usesDepartments
+        ) {
+          check(
+            !(await ClassArm.exists({
+              levelId: before._id,
+              active: true,
+              departmentId: usesDepartments ? null : { $ne: null },
+            }).session(session)),
+            "Deactivate conflicting class arms before changing how this level uses departments",
+            409,
+          );
+        }
+        extra = { usesDepartments };
       } else if (kind === "classes") {
         const levelId = recordId(req.body.levelId);
         const previousLevel =
@@ -91,15 +137,50 @@ export function saveCatalog(kind: Kind): RequestHandler {
           !id || previousLevel === String(levelId),
           "Create a new class to use a different level",
         );
+        const level = await ClassLevel.findOne({
+          _id: levelId,
+          ...(active ? { active: true } : {}),
+        })
+          .session(session)
+          .lean();
+        check(level, "Select an available class level", 409);
+        const departmentId = req.body.departmentId
+          ? recordId(req.body.departmentId)
+          : null;
+        const needsDesignation =
+          active || !before || Boolean(before.departmentId);
         check(
-          await ClassLevel.exists({
-            _id: levelId,
-            ...(active ? { active: true } : {}),
-          }).session(session),
-          "Select an available class level",
+          level.usesDepartments
+            ? !needsDesignation || departmentId
+            : !departmentId,
+          level.usesDepartments
+            ? "Select a department for this class"
+            : "This level does not use departments",
           409,
         );
-        extra = { levelId };
+        const department = departmentId
+          ? await Department.findOne({
+              _id: departmentId,
+              levelIds: levelId,
+              ...(active ? { active: true } : {}),
+            })
+              .session(session)
+              .lean()
+          : null;
+        check(
+          !departmentId || department,
+          "Choose a department available for this level",
+          409,
+        );
+        extra = { levelId, departmentId };
+        if (id && (department || !level.usesDepartments)) {
+          await updateClassDepartments(
+            [id],
+            department,
+            school.activeSessionId,
+            session,
+          );
+        }
       } else if (kind === "departments") {
         check(
           Array.isArray(req.body.levelIds) && req.body.levelIds.length <= 50,
@@ -118,6 +199,31 @@ export function saveCatalog(kind: Kind): RequestHandler {
           levelIds.length === count && (!active || levelIds.length > 0),
           "Select levels that use departments",
         );
+        if (id) {
+          check(
+            !(await ClassArm.exists({
+              departmentId: id,
+              active: true,
+              ...(active ? { levelId: { $nin: levelIds } } : {}),
+            }).session(session)),
+            "Update the active classes using this department first",
+            409,
+          );
+          if (before?.name !== name) {
+            const arms = await ClassArm.find({ departmentId: id })
+              .select("_id")
+              .session(session)
+              .lean();
+            if (arms.length) {
+              await updateClassDepartments(
+                arms.map(({ _id }) => _id),
+                { _id: id, name },
+                school.activeSessionId,
+                session,
+              );
+            }
+          }
+        }
         extra = { levelIds };
       } else {
         extra = { code: text(req.body.code, "Subject code", 30).toUpperCase() };
@@ -163,17 +269,24 @@ export const listAssignments: RequestHandler = async (req, res) => {
   const teachers = await Teacher.find({
     _id: { $in: items.map((item) => item.teacherId) },
   })
-    .select("email")
+    .select("email teacherID customId")
     .lean();
-  const emails = new Map(
-    teachers.map((teacher) => [String(teacher._id), teacher.email]),
+  const teachersById = new Map(
+    teachers.map((teacher) => [
+      String(teacher._id),
+      exposeAccountId(teacher, "teacher"),
+    ]),
   );
   res.json({
     status: "success",
-    data: items.map((item) => ({
-      ...item,
-      teacherEmail: emails.get(String(item.teacherId)),
-    })),
+    data: items.map((item) => {
+      const teacher = teachersById.get(String(item.teacherId));
+      return {
+        ...item,
+        teacherEmail: teacher?.email,
+        teacherID: teacher?.teacherID,
+      };
+    }),
   });
 };
 
@@ -215,20 +328,19 @@ export const setAssignment: RequestHandler = async (req, res) => {
     const arm = await ClassArm.findOne({ _id: armId, active: true })
       .session(session)
       .lean();
-    const level =
-      arm &&
-      (await ClassLevel.findOne({ _id: arm.levelId, active: true })
-        .session(session)
-        .lean());
     const subject =
       subjectId &&
       (await Subject.findOne({ _id: subjectId, active: true })
         .session(session)
         .lean());
     check(
-      teacher && arm && level && (!subjectId || subject),
+      teacher && arm && (!subjectId || subject),
       "Select an active teacher, class and subject",
       409,
+    );
+    const { className } = await validatePlacement(
+      { levelId: arm.levelId, armId, departmentId: null },
+      session,
     );
     const slot = { sessionId, termId, armId, subjectId };
     const current = await TeacherAssignment.findOne({ ...slot, current: true })
@@ -250,7 +362,7 @@ export const setAssignment: RequestHandler = async (req, res) => {
     const after = await new TeacherAssignment({
       ...slot,
       teacherId,
-      className: `${level.name} ${arm.name}`,
+      className,
       teacherName: `${teacher.firstName} ${teacher.lastName}`,
       ...(subject ? { subjectName: subject.name } : {}),
     }).save({ session });

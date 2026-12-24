@@ -115,7 +115,10 @@ async function scopeLabel(
   check(
     level &&
       (!scope.armId || arm) &&
-      (!scope.departmentId || (level.usesDepartments && department)),
+      (!scope.departmentId ||
+        (level.usesDepartments &&
+          department &&
+          (!arm || arm.departmentId?.equals(department._id)))),
     "Select an active fee scope in the chosen class level",
     409,
   );

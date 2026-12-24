@@ -195,7 +195,7 @@ export function updateAccount(
 
     const reason = text(req.body.reason, "Reason", 500);
 
-    await mongoose.connection.transaction(async (session) => {
+    const updated = await mongoose.connection.transaction(async (session) => {
       const Model = modelFor(category);
       const account = await Model.findById(req.params.id)
         .select("+password +sessionVersion")
@@ -293,10 +293,12 @@ export function updateAccount(
         ],
         { session },
       );
+      return { status: account.status, __v: account.__v };
     });
     res.json({
       status: "success",
       message: "Account updated. Existing sessions revoked.",
+      data: updated,
     });
   };
 }

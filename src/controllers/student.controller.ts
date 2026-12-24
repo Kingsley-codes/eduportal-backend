@@ -1,8 +1,8 @@
-import mongoose, { type ClientSession, type Types } from "mongoose";
+import mongoose from "mongoose";
 import type { RequestHandler } from "express";
 import bcrypt from "bcrypt";
 import { v2 as cloudinary } from "cloudinary";
-import { ClassLevel, Department } from "../models/academics.model.js";
+import { ClassArm, ClassLevel, Department } from "../models/academics.model.js";
 import { MediaCleanup } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
@@ -15,7 +15,12 @@ import {
   password,
   text,
 } from "../helpers/platform.js";
-import { dateOnly, writeAcademicContext } from "../services/academics.service.js";
+import {
+  dateOnly,
+  placementInput,
+  validatePlacement,
+  writeAcademicContext,
+} from "../services/academics.service.js";
 import {
   configurePrivateMedia,
   imageSignature,
@@ -50,6 +55,7 @@ const registrationFields = [
   "contact",
   "secondContact",
   "levelId",
+  "armId",
   "departmentId",
 ];
 
@@ -62,10 +68,7 @@ function registrationDetails(body: Record<string, unknown>) {
     "Date of birth cannot be in the future",
   );
   const gender = body.gender;
-  check(
-    gender === "male" || gender === "female",
-    "Choose a gender option",
-  );
+  check(gender === "male" || gender === "female", "Choose a gender option");
   return {
     firstName: text(body.firstName, "First name"),
     lastName: text(body.lastName, "Last name"),
@@ -77,45 +80,22 @@ function registrationDetails(body: Record<string, unknown>) {
       ? text(body.previousSchool, "Previous school")
       : "",
     ...studentContacts(body),
-    levelId: recordId(body.levelId),
-    departmentId: body.departmentId ? recordId(body.departmentId) : null,
+    placement: placementInput(body),
   };
 }
 
-async function registrationPlacement(
-  levelId: Types.ObjectId,
-  departmentId: Types.ObjectId | null,
-  session?: ClientSession,
-) {
-  const level = await ClassLevel.findOne({ _id: levelId, active: true })
-    .session(session ?? null)
-    .lean();
-  check(level, "Choose an active class level", 409);
-  check(
-    Boolean(departmentId) === level.usesDepartments,
-    level.usesDepartments
-      ? "Choose a department"
-      : "This class level does not use departments",
-  );
-  const department = departmentId
-    ? await Department.findOne({
-        _id: departmentId,
-        active: true,
-        levelIds: levelId,
-      }).session(session ?? null).lean()
-    : null;
-  check(!departmentId || department, "The selected department is unavailable for this level", 409);
-  return { levelId, class: level.name, ...(department ? { department: department.name } : {}) };
-}
-
 export const registrationOptions: RequestHandler = async (_req, res) => {
-  const [levels, departments] = await Promise.all([
+  const [levels, departments, arms] = await Promise.all([
     ClassLevel.find({ active: true })
       .select("name usesDepartments")
       .sort({ name: 1 })
       .lean(),
     Department.find({ active: true })
       .select("name levelIds")
+      .sort({ name: 1 })
+      .lean(),
+    ClassArm.find({ active: true })
+      .select("name levelId departmentId")
       .sort({ name: 1 })
       .lean(),
   ]);
@@ -126,7 +106,7 @@ export const registrationOptions: RequestHandler = async (_req, res) => {
   ].every((key) => Boolean(process.env[key]));
   res.json({
     status: "success",
-    data: { levels, departments, photoAvailable },
+    data: { levels, departments, arms, photoAvailable },
   });
 };
 
@@ -178,10 +158,10 @@ export const registerStudent: RequestHandler = async (req, res) => {
   }
   fields(body, [...registrationFields, "email", "password"]);
   const values = body as Record<string, unknown>;
-  const { levelId, departmentId, ...details } = registrationDetails(values);
+  const { placement, ...details } = registrationDetails(values);
   const address = email(values.email);
   const credential = password(values.password);
-  await registrationPlacement(levelId, departmentId);
+  await validatePlacement(placement, null, true);
   check(
     !(await Student.exists({ email: address })),
     "A student account already uses this email.",
@@ -191,7 +171,7 @@ export const registerStudent: RequestHandler = async (req, res) => {
   const photo = req.file ? await uploadPhoto(req.file.buffer) : undefined;
   await mongoose.connection.transaction(async (session) => {
     await writeAcademicContext(session);
-    const placement = await registrationPlacement(levelId, departmentId, session);
+    const target = await validatePlacement(placement, session, true);
     check(
       !(await Student.exists({ email: address }).session(session)),
       "A student account already uses this email",
@@ -203,7 +183,10 @@ export const registerStudent: RequestHandler = async (req, res) => {
       _id: id,
       email: address,
       status: "pending",
-      ...placement,
+      levelId: target.levelId,
+      armId: target.armId,
+      class: target.className,
+      department: target.departmentName,
       password: passwordHash,
       ...(photo
         ? { profilePhoto: { publicId: photo.publicId, format: photo.format } }
@@ -230,7 +213,9 @@ export const registrationStatus: RequestHandler = async (req, res) => {
   fields(req.body, ["email", "password"]);
   const address = email(req.body.email);
   const entered = password(req.body.password);
-  const student = await Student.findOne({ email: address }).select("+password").lean();
+  const student = await Student.findOne({ email: address })
+    .select("+password")
+    .lean();
   check(
     student?.password && (await bcrypt.compare(entered, student.password)),
     "Invalid student credentials",
