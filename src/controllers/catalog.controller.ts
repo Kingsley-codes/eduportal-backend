@@ -26,20 +26,36 @@ import {
 } from "../services/academics.service.js";
 
 export const catalog: RequestHandler = async (_req, res) => {
-  const [levels, arms, departments, subjects, sessions, school] =
-    await Promise.all([
-      ClassLevel.find().sort({ name: 1 }).lean(),
-      ClassArm.find().sort({ name: 1 }).lean(),
-      Department.find().sort({ name: 1 }).lean(),
-      Subject.find().sort({ name: 1 }).lean(),
-      AcademicSession.find().sort({ start: -1 }).lean(),
-      School.findById("school")
-        .select("activeSessionId activeTermId timezone")
-        .lean(),
-    ]);
+  const [
+    levels,
+    arms,
+    departments,
+    subjects,
+    sessions,
+    school,
+    approvedFeeTermIds,
+  ] = await Promise.all([
+    ClassLevel.find().sort({ name: 1 }).lean(),
+    ClassArm.find().sort({ name: 1 }).lean(),
+    Department.find().sort({ name: 1 }).lean(),
+    Subject.find().sort({ name: 1 }).lean(),
+    AcademicSession.find().sort({ start: -1 }).lean(),
+    School.findById("school")
+      .select("activeSessionId activeTermId timezone")
+      .lean(),
+    FeeStructure.distinct("termId", { status: "approved" }),
+  ]);
   res.json({
     status: "success",
-    data: { levels, arms, departments, subjects, sessions, school },
+    data: {
+      levels,
+      arms,
+      departments,
+      subjects,
+      sessions,
+      school,
+      approvedFeeTermIds,
+    },
   });
 };
 

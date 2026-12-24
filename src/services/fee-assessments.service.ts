@@ -30,11 +30,34 @@ function scopeKey(
   return [level, arm ?? "", department ?? ""].join("/");
 }
 
+type FeePlacement = {
+  levelId: Types.ObjectId;
+  armId?: Types.ObjectId | null;
+  departmentId?: Types.ObjectId | null;
+};
+
+export function feeLookup<T extends FeePlacement>(approved: T[]) {
+  const structures = new Map(
+    approved.map((item) => [
+      scopeKey(item.levelId, item.armId, item.departmentId),
+      item,
+    ]),
+  );
+  return ({ levelId, armId, departmentId }: FeePlacement) =>
+    structures.get(scopeKey(levelId, armId, departmentId)) ??
+    structures.get(scopeKey(levelId, armId)) ??
+    structures.get(scopeKey(levelId, null, departmentId)) ??
+    structures.get(scopeKey(levelId));
+}
+
 export async function assessTermFees(
   sessionId: Types.ObjectId,
   termId: Types.ObjectId,
   transaction: ClientSession,
-  studentId?: Types.ObjectId,
+  {
+    studentId,
+    fillMissingFor,
+  }: { studentId?: Types.ObjectId; fillMissingFor?: Types.ObjectId } = {},
 ) {
   const enrolled = await Enrollment.find({
     sessionId,
@@ -58,11 +81,16 @@ export async function assessTermFees(
   })
     .session(transaction)
     .lean();
-  const structures = new Map(
-    approved.map((item) => [
-      scopeKey(item.levelId, item.armId, item.departmentId),
-      item,
-    ]),
+  const findFee = feeLookup(approved);
+  const existing = new Map(
+    fillMissingFor
+      ? (
+          await FeeAssessment.find({ sessionId, termId })
+            .select("studentId status")
+            .session(transaction)
+            .lean()
+        ).map((item) => [String(item.studentId), item.status])
+      : [],
   );
   const { academicSession, term } = await resolveTerm(
     sessionId,
@@ -71,42 +99,60 @@ export async function assessTermFees(
   );
   const operations = enrolled
     .filter((item) => ids.has(String(item.studentId)))
-    .map((item) => {
-      const { levelId, armId, departmentId } = item;
-      const fee =
-        structures.get(scopeKey(levelId, armId, departmentId)) ??
-        structures.get(scopeKey(levelId, armId)) ??
-        structures.get(scopeKey(levelId, null, departmentId)) ??
-        structures.get(scopeKey(levelId));
-      return {
-        updateOne: {
-          filter: { studentId: item.studentId, termId },
-          update: {
-            $setOnInsert: {
-              studentId: item.studentId,
-              enrollmentId: item._id,
-              sessionId,
-              termId,
-              sessionName: academicSession.name,
-              termName: term.name,
-              className: item.className,
-              status: fee ? "configured" : "not_configured",
-              ...(fee
-                ? {
-                    structureId: fee._id,
-                    items: fee.items,
-                    totalKobo: fee.totalKobo,
-                  }
-                : {}),
+    .flatMap<Parameters<typeof FeeAssessment.bulkWrite>[0][number]>((item) => {
+      const fee = findFee(item);
+      const filter = { studentId: item.studentId, termId };
+      const charges = fee
+        ? { structureId: fee._id, items: fee.items, totalKobo: fee.totalKobo }
+        : {};
+      if (fillMissingFor) {
+        const status = existing.get(String(item.studentId));
+        if (!fee?._id.equals(fillMissingFor) || status === "configured")
+          return [];
+        if (status === "not_configured") {
+          return [
+            {
+              updateOne: {
+                filter: { ...filter, status: "not_configured" as const },
+                update: {
+                  $set: {
+                    ...charges,
+                    status: "configured" as const,
+                    className: item.className,
+                  },
+                },
+              },
             },
+          ];
+        }
+      }
+      return [
+        {
+          updateOne: {
+            filter,
+            update: {
+              $setOnInsert: {
+                studentId: item.studentId,
+                enrollmentId: item._id,
+                sessionId,
+                termId,
+                sessionName: academicSession.name,
+                termName: term.name,
+                className: item.className,
+                status: fee
+                  ? ("configured" as const)
+                  : ("not_configured" as const),
+                ...charges,
+              },
+            },
+            upsert: true,
           },
-          upsert: true,
         },
-      };
+      ];
     });
   if (!operations.length) return 0;
   const result = await FeeAssessment.bulkWrite(operations, {
     session: transaction,
   });
-  return result.upsertedCount;
+  return result.upsertedCount + (fillMissingFor ? result.modifiedCount : 0);
 }

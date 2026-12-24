@@ -7,8 +7,11 @@ import {
   Department,
 } from "../models/academics.model.js";
 import { FeeAssessment, FeeStructure } from "../models/fees.model.js";
-import { School } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
+import {
+  assessTermFees,
+  feeLookup,
+} from "../services/fee-assessments.service.js";
 import { check, fields, text } from "../helpers/platform.js";
 import { recordId } from "../services/family.service.js";
 import {
@@ -16,6 +19,7 @@ import {
   requireVersion,
   resolveTerm,
   schoolDate,
+  writeAcademicContext,
 } from "../services/academics.service.js";
 
 function feeScope(body: Record<string, unknown>) {
@@ -61,7 +65,7 @@ function feeItems(input: unknown) {
   return { items, totalKobo };
 }
 
-async function futureFeeTerm(
+async function editableFeeTerm(
   scope: ReturnType<typeof feeScope>,
   session: mongoose.ClientSession,
 ) {
@@ -70,13 +74,26 @@ async function futureFeeTerm(
     scope.termId,
     session,
   );
-  const school = await School.findById("school").session(session).lean();
-  check(school, "Provision the school first", 409);
+  // Serialize fee publication with term activation and student placement.
+  const school = await writeAcademicContext(session);
+  const currentSession = school.activeSessionId?.equals(academicSession._id);
+  const activeTerm = Boolean(
+    currentSession && school.activeTermId?.equals(term._id),
+  );
+  const activeIndex = currentSession
+    ? academicSession.terms.findIndex(({ _id }) =>
+        _id.equals(school.activeTermId),
+      )
+    : -1;
+  const termIndex = academicSession.terms.findIndex(({ _id }) =>
+    _id.equals(term._id),
+  );
   check(
     academicSession.status !== "closed" &&
-      !school.activeTermId?.equals(term._id) &&
-      term.start > schoolDate(school.timezone ?? "Africa/Lagos"),
-    "Fees can only be changed before the term starts",
+      (activeTerm ||
+        (termIndex > activeIndex &&
+          term.end >= schoolDate(school.timezone ?? "Africa/Lagos"))),
+    "Fees can only be prepared for an upcoming term or added for missing classes in the active term",
     409,
   );
   // Contend with concurrent term edits or activation using the same session record.
@@ -84,6 +101,45 @@ async function futureFeeTerm(
     { _id: academicSession._id },
     { $inc: { feeRevision: 1 } },
     { session, timestamps: false },
+  );
+  return activeTerm;
+}
+
+async function requireUncoveredScope(
+  scope: ReturnType<typeof feeScope>,
+  session: mongoose.ClientSession,
+) {
+  const arms = await ClassArm.find({ levelId: scope.levelId, active: true })
+    .select("departmentId")
+    .session(session)
+    .lean();
+  const approved = await FeeStructure.find({
+    sessionId: scope.sessionId,
+    termId: scope.termId,
+    levelId: scope.levelId,
+    status: "approved",
+  })
+    .select("levelId armId departmentId")
+    .session(session)
+    .lean();
+  const findFee = feeLookup(approved);
+  const placements = arms.length
+    ? arms.map((arm) => ({
+        levelId: scope.levelId,
+        armId: arm._id,
+        departmentId: arm.departmentId ?? null,
+      }))
+    : [{ levelId: scope.levelId, armId: null, departmentId: null }];
+  check(
+    placements.some(
+      (placement) =>
+        (!scope.armId || scope.armId.equals(placement.armId)) &&
+        (!scope.departmentId ||
+          scope.departmentId.equals(placement.departmentId)) &&
+        !findFee(placement),
+    ),
+    "The selected scope has no classes missing an approved fee structure",
+    409,
   );
 }
 
@@ -198,10 +254,18 @@ export const saveFee: RequestHandler = async (req, res) => {
         "A revision's source cannot be changed",
       );
       if (String(before.termId) !== String(scope.termId))
-        await futureFeeTerm(feeScope(before), session);
+        await editableFeeTerm(feeScope(before), session);
     }
-    await futureFeeTerm(scope, session);
+    const activeTerm = await editableFeeTerm(scope, session);
     const label = await scopeLabel(scope, session);
+    if (activeTerm) {
+      check(
+        !replaces,
+        "Approved fees in the active term cannot be revised",
+        409,
+      );
+      await requireUncoveredScope(scope, session);
+    }
     if (replaces) {
       const original = await FeeStructure.findOne({
         _id: replaces,
@@ -276,8 +340,18 @@ export function changeFeeStatus(
         409,
       );
       const scope = feeScope(before);
-      await futureFeeTerm(scope, session);
-      if (decision !== "reject") await scopeLabel(scope, session);
+      const activeTerm = await editableFeeTerm(scope, session);
+      if (decision !== "reject") {
+        await scopeLabel(scope, session);
+        if (activeTerm) {
+          check(
+            !before.replaces,
+            "Approved fees in the active term cannot be revised",
+            409,
+          );
+          await requireUncoveredScope(scope, session);
+        }
+      }
       if (decision === "approve") {
         const original = await FeeStructure.findOne({
           ...scope,
@@ -316,6 +390,10 @@ export function changeFeeStatus(
         },
         { session, returnDocument: "after", runValidators: true },
       ).lean();
+      if (activeTerm && decision === "approve")
+        await assessTermFees(scope.sessionId, scope.termId, session, {
+          fillMissingFor: id,
+        });
       await audit(
         session,
         req.admin!,

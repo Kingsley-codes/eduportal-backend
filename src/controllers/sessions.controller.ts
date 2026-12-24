@@ -201,6 +201,15 @@ export const activateTerm: RequestHandler = async (req, res) => {
         409,
       );
     }
+    check(
+      await FeeStructure.exists({
+        sessionId,
+        termId,
+        status: "approved",
+      }).session(session),
+      "Approve a fee structure for this term before activating it",
+      409,
+    );
     await AcademicSession.updateOne(
       { _id: sessionId },
       { $set: { status: "active" }, $inc: { revision: 1 } },
@@ -393,12 +402,9 @@ export const placeStudent: RequestHandler = async (req, res) => {
       },
       { session },
     );
-    await assessTermFees(
-      school.activeSessionId,
-      school.activeTermId,
-      session,
+    await assessTermFees(school.activeSessionId, school.activeTermId, session, {
       studentId,
-    );
+    });
     await audit(
       session,
       req.admin!,
@@ -500,6 +506,14 @@ async function rolloverPlan(
   if (today <= final.end) blockers.push(`The final term ends on ${final.end}.`);
   if (today > first.end)
     blockers.push("The planned session's first term has already ended.");
+  if (
+    !(await FeeStructure.exists({
+      sessionId: toId,
+      termId: first._id,
+      status: "approved",
+    }).session(session))
+  )
+    blockers.push("Approve a fee structure for the new session's first term.");
   const students = await eligibleStudents(session);
   const enrollments = await Enrollment.find({ sessionId: fromId })
     .session(session)
