@@ -23,13 +23,13 @@ export function dateOnly(value: unknown, label: string) {
   return date;
 }
 
-export function schoolDate(timezone: string) {
+export function schoolDate(timezone: string, date = new Date()) {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone: timezone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(new Date());
+  }).formatToParts(date);
   return ["year", "month", "day"]
     .map((part) => parts.find(({ type }) => type === part)?.value)
     .join("-");

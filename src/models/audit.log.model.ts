@@ -33,6 +33,7 @@ const auditLogSchema = new Schema(
       type: Schema.Types.ObjectId,
       ref: "Admin",
     },
+    teacher: { type: Schema.Types.ObjectId, ref: "Teacher" },
     action: {
       type: String,
       required: true,

@@ -9,8 +9,11 @@ import app from "../src/app.js";
 import Admin from "../src/models/admin.model.js";
 import Teacher from "../src/models/teacher.model.js";
 import AuditLog, { backfillAuditReferences } from "../src/models/audit.log.model.js";
-import { AcademicSession, ClassLevel } from "../src/models/academics.model.js";
+import { AcademicSession, ClassArm, ClassLevel, Enrollment, Subject, TeacherAssignment } from "../src/models/academics.model.js";
 import { FeeStructure } from "../src/models/fees.model.js";
+import Parent from "../src/models/parent.model.js";
+import Student from "../src/models/student.model.js";
+import { schoolDate } from "../src/services/academics.service.js";
 import {
   AccountToken,
   EmailJob,
@@ -259,6 +262,101 @@ test("creating fee drafts for multiple levels saves all or none", async () => {
     await FeeStructure.countDocuments({ status: "draft", totalKobo: 50000 }),
     2,
   );
+});
+
+test("teacher workspace scopes rosters, bulk subject changes, family links and attendance", async () => {
+  const timezone = "UTC";
+  const today = schoolDate(timezone);
+  const yesterday = schoolDate(timezone, new Date(Date.now() - 86400000));
+  const deadline = schoolDate(timezone, new Date(Date.now() + 86400000));
+  const level = await ClassLevel.create({ name: "JSS 1", key: "jss 1" });
+  const arm = await ClassArm.create({ name: "Blue", key: "blue", levelId: level._id });
+  const year = await AcademicSession.create({
+    name: "School year", key: "school year", start: yesterday, end: deadline,
+    terms: [{ name: "First term", start: yesterday, end: deadline,
+      calendar: [{ kind: "holiday", name: "Holiday", start: yesterday, end: yesterday }] }],
+  });
+  const termId = year.terms[0]!._id;
+  await School.updateOne({ _id: "school" }, {
+    activeSessionId: year._id, activeTermId: termId, timezone, weekendDays: [],
+  });
+  const teacher = await Teacher.create({ firstName: "Class", lastName: "Teacher", email: "teacher@example.test", status: "active" });
+  const other = await Teacher.create({ firstName: "Other", lastName: "Teacher", email: "other@example.test", status: "active" });
+  const [math, art, music] = await Subject.create([
+    { name: "Math", code: "MAT", key: "math" },
+    { name: "Art", code: "ART", key: "art" },
+    { name: "Music", code: "MUS", key: "music" },
+  ]);
+  const scope = { sessionId: year._id, termId, armId: arm._id, className: "JSS 1 Blue", current: true, teacherName: "Class Teacher" };
+  const [classDuty, subjectDuty] = await TeacherAssignment.create([
+    { ...scope, teacherId: teacher._id },
+    { ...scope, teacherId: teacher._id, subjectId: art!._id, subjectName: art!.name },
+  ]);
+  const students = await Student.create(["A", "B"].map((name) => ({
+    firstName: name, lastName: "Student", email: `${name.toLowerCase()}@example.test`, password: pass, status: "active",
+  })));
+  const enrollments = await Enrollment.create(students.map(({ _id }) => ({ ...scope, studentId: _id, levelId: level._id })));
+  const enrollmentIds = enrollments.map(({ _id }) => String(_id));
+  const parent = await Parent.create({
+    firstName: "Parent", lastName: "Account", email: "parent@example.test", status: "active",
+    pendingChildren: [students[0]!._id],
+  });
+  const teacherCookie = (id: mongoose.Types.ObjectId) => `teacher_token=${signAccessToken(String(id), "teacher", 0)}; csrf_token=test-csrf`;
+  const base = "/api/teacher/assignments";
+  const classPath = `${base}/${classDuty!._id}`;
+  const subjectPath = `${base}/${subjectDuty!._id}`;
+  async function expectTeacher(path: string, status: number, method = "GET", body?: object, id = teacher._id) {
+    const response = await request(path, method, body, teacherCookie(id));
+    const json = await response.json();
+    assert.equal(response.status, status, JSON.stringify(json));
+    return json.data;
+  }
+  assert.equal((await expectTeacher(base, 200)).length, 2);
+  assert.equal((await expectTeacher(classPath, 200)).roster.length, 2);
+  await expectTeacher(classPath, 404, "GET", undefined, other._id);
+  await expectTeacher(`${subjectPath}/relationships`, 404);
+  await expectTeacher(`${classPath}/relationships`, 400, "POST", { studentId: students[0]!._id, parentId: parent._id });
+  await expectTeacher(`${classPath}/relationships`, 200, "POST", { studentId: students[0]!._id, parentId: parent._id, verified: true });
+  assert.equal((await expectTeacher(`${classPath}/relationships`, 200))[0].status, "approved");
+  await expectTeacher(`${classPath}/offerings`, 200, "PATCH", {
+    version: 0, deadline, subjects: [
+      { subjectId: math!._id, compulsory: true },
+      { subjectId: art!._id, compulsory: false },
+      { subjectId: music!._id, compulsory: false },
+    ],
+  });
+  const studentCookie = `student_token=${signAccessToken(String(students[0]!._id), "student", 0)}; csrf_token=test-csrf`;
+  const studentSubjects = await request("/api/student/subjects", "GET", undefined, studentCookie);
+  assert.equal(studentSubjects.status, 200);
+  assert.equal((await studentSubjects.json()).data.canEdit, true);
+  const compulsoryChange = await request("/api/student/subjects", "PATCH", {
+    version: 1, previousIds: [], subjectIds: [math!._id],
+  }, studentCookie);
+  assert.equal(compulsoryChange.status, 400);
+  const change = { enrollmentIds, subjectIds: [art!._id, music!._id], operation: "add", reason: "Verified class selections" };
+  await expectTeacher(`${classPath}/subjects`, 409, "POST", { ...change, enrollmentIds: [enrollmentIds[0], new mongoose.Types.ObjectId()] });
+  assert.equal((await expectTeacher(subjectPath, 200)).roster.length, 0);
+  await expectTeacher(`${classPath}/subjects`, 200, "POST", change);
+  assert.equal((await expectTeacher(subjectPath, 200)).roster.length, 2);
+  await expectTeacher(`${classPath}/subjects`, 409, "POST", { ...change, subjectIds: [math!._id], operation: "remove" });
+
+  const register = { date: today, version: 0, rosterIds: enrollmentIds, presentIds: [enrollmentIds[0]] };
+  await expectTeacher(`${classPath}/attendance`, 409, "PATCH", { ...register, date: yesterday });
+  await expectTeacher(`${subjectPath}/attendance`, 409, "PATCH", register);
+  await expectTeacher(`${subjectPath}/meetings`, 200, "PATCH", { version: 0, dates: [today] });
+  await expectTeacher(`${subjectPath}/attendance`, 200, "PATCH", register);
+  await expectTeacher(`${classPath}/attendance`, 200, "PATCH", { ...register, presentIds: enrollmentIds });
+  await expectTeacher(`${subjectPath}/attendance`, 400, "PATCH", { ...register, version: 1 });
+  await expectTeacher(`${subjectPath}/attendance`, 200, "PATCH", { ...register, version: 1, presentIds: [], reason: "Corrected the register" });
+  await expectTeacher(`${subjectPath}/attendance`, 409, "PATCH", { ...register, version: 1, reason: "Stale register" });
+  assert.equal((await expectTeacher(`${classPath}/attendance?date=${today}`, 200)).summary[0].present, 1);
+  assert.equal((await expectTeacher(`${subjectPath}/attendance?date=${today}`, 200)).summary[0].absent, 1);
+  await expectTeacher(`${classPath}/subjects`, 200, "POST", { ...change, operation: "remove" });
+  assert.equal((await expectTeacher(subjectPath, 200)).roster.length, 0);
+  assert.equal((await expectTeacher(`${subjectPath}/attendance?date=${today}`, 200)).entries.length, 2);
+  assert.ok(await AuditLog.exists({ teacher: teacher._id, action: "attendance corrected" }));
+  await TeacherAssignment.updateOne({ _id: classDuty!._id }, { current: false });
+  await expectTeacher(classPath, 404);
 });
 
 test("non-super admins and anonymous users cannot create or read staff", async () => {

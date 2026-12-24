@@ -41,6 +41,7 @@ export const ownAssignments: RequestHandler = async (req, res) => {
       return {
         _id: item._id,
         className: item.className,
+        kind: item.subjectId ? "subject" : "class",
         subjectName: item.subjectName,
         session: session?.name,
         term: session?.terms.find((term) => term._id.equals(item.termId))?.name,

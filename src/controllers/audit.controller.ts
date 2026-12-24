@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import AuditLog, { ensureAuditReference } from "../models/audit.log.model.js";
 import Admin from "../models/admin.model.js";
+import Teacher from "../models/teacher.model.js";
 import { check, text } from "../helpers/platform.js";
 import { escapeRegex, recordId } from "../services/family.service.js";
 import { dateOnly } from "../services/academics.service.js";
@@ -81,13 +82,29 @@ export const listAudit: RequestHandler = async (req, res) => {
   const search = req.query.q
     ? new RegExp(escapeRegex(text(req.query.q, "Search", 100)), "i")
     : null;
-  const actors = search
-    ? await Admin.find({
-        $or: [{ firstName: search }, { lastName: search }, { adminID: search }],
-      })
-        .select("_id")
-        .lean()
-    : [];
+  const [admins, teachers] = search
+    ? await Promise.all([
+        Admin.find({
+          $or: [
+            { firstName: search },
+            { lastName: search },
+            { adminID: search },
+          ],
+        })
+          .select("_id")
+          .lean(),
+        Teacher.find({
+          $or: [
+            { firstName: search },
+            { lastName: search },
+            { teacherID: search },
+          ],
+        })
+          .select("_id")
+          .lean(),
+      ])
+    : [[], []];
+  const actor = req.query.actor ? recordId(req.query.actor) : null;
   const filter = {
     ...(req.query.targetType
       ? { targetType: text(req.query.targetType, "Record type", 60) }
@@ -95,7 +112,9 @@ export const listAudit: RequestHandler = async (req, res) => {
     ...(req.query.action
       ? { action: text(req.query.action, "Action", 120) }
       : {}),
-    ...(req.query.actor ? { admin: recordId(req.query.actor) } : {}),
+    ...(actor
+      ? { $and: [{ $or: [{ admin: actor }, { teacher: actor }] }] }
+      : {}),
     ...(req.query.target ? { targetId: recordId(req.query.target) } : {}),
     ...(search
       ? {
@@ -103,7 +122,8 @@ export const listAudit: RequestHandler = async (req, res) => {
             { action: search },
             { customId: search },
             { targetType: search },
-            { admin: { $in: actors.map(({ _id }) => _id) } },
+            { admin: { $in: admins.map(({ _id }) => _id) } },
+            { teacher: { $in: teachers.map(({ _id }) => _id) } },
           ],
         }
       : {}),
@@ -118,11 +138,14 @@ export const listAudit: RequestHandler = async (req, res) => {
   };
   const [entries, total] = await Promise.all([
     AuditLog.find(filter)
-      .select("customId admin userId action targetType targetId timestamp")
+      .select(
+        "customId admin teacher userId action targetType targetId timestamp",
+      )
       .sort({ timestamp: -1, _id: -1 })
       .skip((page - 1) * 25)
       .limit(25)
       .populate("admin", "firstName lastName adminID")
+      .populate("teacher", "firstName lastName teacherID")
       .lean(),
     AuditLog.countDocuments(filter),
   ]);
@@ -145,9 +168,10 @@ export const listAudit: RequestHandler = async (req, res) => {
 export const auditDetail: RequestHandler = async (req, res) => {
   const event = await AuditLog.findById(recordId(req.params.id))
     .select(
-      "customId admin userId action targetType targetId timestamp details",
+      "customId admin teacher userId action targetType targetId timestamp details",
     )
     .populate("admin", "firstName lastName adminID")
+    .populate("teacher", "firstName lastName teacherID")
     .lean();
   check(event, "Audit event not found", 404);
   res.json({

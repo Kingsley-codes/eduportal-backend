@@ -6,6 +6,10 @@ import {
 } from "../middleware/rateLimit.js";
 import { studentAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
+  readStudentSubjects,
+  saveStudentSubjects,
+} from "../controllers/student-subjects.controller.js";
+import {
   listOwnFeeAssessments,
   registerStudent,
   registrationOptions,
@@ -26,8 +30,14 @@ router.post(
   applicationUpload,
   registerStudent,
 );
-router.post("/application/status", applicationStatusLimiter, registrationStatus);
+router.post(
+  "/application/status",
+  applicationStatusLimiter,
+  registrationStatus,
+);
 router.get("/fees", studentAuthenticate, listOwnFeeAssessments);
+router.get("/subjects", studentAuthenticate, readStudentSubjects);
+router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
 
 // Lets a signed-in student update their own name or phone number.
 router.patch("/profile/student", studentAuthenticate, updateProfile);

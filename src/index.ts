@@ -15,6 +15,12 @@ import {
   TeacherAssignment,
 } from "./models/academics.model.js";
 import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
+import {
+  AttendanceRegister,
+  ClassOfferings,
+  SubjectMeetings,
+  SubjectSelection,
+} from "./models/teaching.model.js";
 import { migrateStudents } from "./services/student-migration.js";
 import AuditLog, { backfillAuditReferences } from "./models/audit.log.model.js";
 
@@ -42,6 +48,10 @@ try {
       TeacherAssignment,
       FeeAssessment,
       FeeStructure,
+      AttendanceRegister,
+      ClassOfferings,
+      SubjectMeetings,
+      SubjectSelection,
     ].map((model) => model.init()),
   );
   await migrateStudents();

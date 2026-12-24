@@ -1,0 +1,311 @@
+import type { RequestHandler } from "express";
+import mongoose from "mongoose";
+import { check, email, fields, text } from "../helpers/platform.js";
+import { ClassArm, Subject } from "../models/academics.model.js";
+import Parent from "../models/parent.model.js";
+import { ClassOfferings, SubjectSelection } from "../models/teaching.model.js";
+import { dateOnly, requireVersion } from "../services/academics.service.js";
+import { recordId, reserveGuardianSlot } from "../services/family.service.js";
+import {
+  classRoster,
+  idList,
+  teacherAudit,
+  teachingContext,
+  teachingRoster,
+} from "../services/teaching.service.js";
+
+export const openTeachingContext: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req);
+  const roster = await teachingRoster(context);
+  res.json({
+    status: "success",
+    data: {
+      roster,
+      today: context.today,
+      start: context.term.start,
+      end: context.term.end,
+    },
+  });
+};
+
+export const readOfferings: RequestHandler = async (req, res) => {
+  const { scope } = await teachingContext(req, undefined, true);
+  const [offerings, subjects] = await Promise.all([
+    ClassOfferings.findOne(scope).lean(),
+    Subject.find({ active: true }).select("name code").sort({ name: 1 }).lean(),
+  ]);
+  res.json({ status: "success", data: { offerings, subjects } });
+};
+
+export const saveOfferings: RequestHandler = async (req, res) => {
+  fields(req.body, ["subjects", "deadline", "version"]);
+  const deadline = dateOnly(req.body.deadline, "Selection deadline");
+  const choices: unknown = req.body.subjects;
+  check(
+    Array.isArray(choices) && choices.length > 0 && choices.length <= 100,
+    "Choose 1 to 100 subjects",
+  );
+  const entries = choices.map((choice: unknown) => {
+    fields(choice, ["subjectId", "compulsory"]);
+    const entry = choice as Record<string, unknown>;
+    check(
+      typeof entry.compulsory === "boolean",
+      "Choose compulsory or optional",
+    );
+    return {
+      subjectId: recordId(entry.subjectId),
+      compulsory: entry.compulsory,
+    };
+  });
+  check(
+    new Set(entries.map(({ subjectId }) => String(subjectId))).size ===
+      entries.length,
+    "Choose each subject only once",
+  );
+  const data = await mongoose.connection.transaction(async (session) => {
+    const { scope, term } = await teachingContext(req, session, true);
+    check(
+      deadline >= term.start && deadline <= term.end,
+      "The deadline must fall within the active term",
+    );
+    const before = await ClassOfferings.findOne(scope).session(session).lean();
+    requireVersion(req.body.version, before?.version ?? 0);
+    const arm = await ClassArm.findById(scope.armId).session(session).lean();
+    check(arm?.active, "The assigned class is unavailable", 409);
+    const choices = await Subject.find({
+      _id: { $in: entries.map(({ subjectId }) => subjectId) },
+      active: true,
+    })
+      .session(session)
+      .lean();
+    check(
+      choices.length === entries.length,
+      "Choose active subjects from the school catalog",
+      409,
+    );
+    const removed =
+      before?.subjects
+        .filter(
+          ({ subjectId }) =>
+            !entries.some((item) => item.subjectId.equals(subjectId)),
+        )
+        .map(({ subjectId }) => subjectId) ?? [];
+    if (removed.length) {
+      check(
+        !(await SubjectSelection.exists({
+          ...scope,
+          optionalSubjectIds: { $in: removed },
+        }).session(session)),
+        "Remove the affected optional selections before removing their offering",
+        409,
+      );
+    }
+    const compulsoryIds = entries
+      .filter(({ compulsory }) => compulsory)
+      .map(({ subjectId }) => subjectId);
+    const normalized = compulsoryIds.length
+      ? await SubjectSelection.updateMany(
+          { ...scope, optionalSubjectIds: { $in: compulsoryIds } },
+          { $pullAll: { optionalSubjectIds: compulsoryIds } },
+          { session },
+        )
+      : null;
+    const subjects = entries.map((entry) => ({
+      ...entry,
+      name: choices.find(({ _id }) => _id.equals(entry.subjectId))!.name,
+    }));
+    const after = await ClassOfferings.findOneAndUpdate(
+      scope,
+      {
+        $set: {
+          deadline,
+          subjects,
+          departmentId: arm.departmentId ?? null,
+          version: (before?.version ?? 0) + 1,
+        },
+      },
+      { upsert: true, returnDocument: "after", session, runValidators: true },
+    ).lean();
+    await teacherAudit(
+      session,
+      req.teacher!,
+      "class subject offerings saved",
+      "class offerings",
+      after._id,
+      { before, after, updatedSelections: normalized?.modifiedCount ?? 0 },
+    );
+    return after;
+  });
+  res.json({ status: "success", data });
+};
+
+export const changeStudentSubjects: RequestHandler = async (req, res) => {
+  fields(req.body, ["enrollmentIds", "subjectIds", "operation", "reason"]);
+  const enrollmentIds = idList(req.body.enrollmentIds, "students", 500);
+  const subjectIds = idList(req.body.subjectIds, "subjects", 100);
+  const operation: unknown = req.body.operation;
+  check(operation === "add" || operation === "remove", "Choose add or remove");
+  check(
+    enrollmentIds.length && subjectIds.length,
+    "Choose at least one student and subject",
+  );
+  const reason = text(req.body.reason, "Reason", 500);
+  await mongoose.connection.transaction(async (session) => {
+    const context = await teachingContext(req, session, true);
+    const { scope } = context;
+    const offerings = await ClassOfferings.findOne(scope)
+      .session(session)
+      .lean();
+    check(
+      offerings &&
+        subjectIds.every((id) =>
+          offerings.subjects.some(
+            ({ subjectId, compulsory }) => !compulsory && subjectId.equals(id),
+          ),
+        ),
+      "Only optional subjects offered to this class can be changed",
+      409,
+    );
+    const roster = await classRoster(context, session);
+    const selected = new Set(enrollmentIds.map(String));
+    const eligible = roster.filter(
+      ({ enrollmentId, departmentId }) =>
+        selected.has(String(enrollmentId)) &&
+        String(departmentId ?? "") === String(offerings.departmentId ?? ""),
+    );
+    check(
+      eligible.length === selected.size,
+      "All selected students must be eligible for these offerings",
+      409,
+    );
+    const previous = await SubjectSelection.find({
+      ...scope,
+      enrollmentId: { $in: enrollmentIds },
+    })
+      .session(session)
+      .lean();
+    await SubjectSelection.bulkWrite(
+      enrollmentIds.map((enrollmentId) => ({
+        updateOne: {
+          filter: { ...scope, enrollmentId },
+          update:
+            operation === "add"
+              ? { $addToSet: { optionalSubjectIds: { $each: subjectIds } } }
+              : { $pullAll: { optionalSubjectIds: subjectIds } },
+          upsert: operation === "add",
+        },
+      })),
+      { session },
+    );
+    const after = await SubjectSelection.find({
+      ...scope,
+      enrollmentId: { $in: enrollmentIds },
+    })
+      .session(session)
+      .lean();
+    await teacherAudit(
+      session,
+      req.teacher!,
+      "student subject selections changed",
+      "class offerings",
+      offerings._id,
+      {
+        reason,
+        operation,
+        enrollmentIds,
+        subjectIds,
+        before: previous,
+        after,
+      },
+    );
+  });
+  res.json({ status: "success" });
+};
+
+export const listClassLinks: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req, undefined, true);
+  const roster = await classRoster(context);
+  const ids = new Set(roster.map(({ studentId }) => String(studentId)));
+  const parents = await Parent.find({
+    $or: [
+      { pendingChildren: { $in: [...ids] } },
+      { children: { $in: [...ids] } },
+    ],
+  })
+    .select("firstName lastName email children pendingChildren")
+    .lean();
+  const links = parents.flatMap((parent) =>
+    (["pending", "approved"] as const).flatMap((status) =>
+      (status === "pending" ? parent.pendingChildren : parent.children)
+        .filter((id) => ids.has(String(id)))
+        .map((studentId) => ({
+          studentId,
+          parentId: parent._id,
+          status,
+          name: `${parent.firstName} ${parent.lastName}`,
+          email: parent.email,
+        })),
+    ),
+  );
+  res.json({ status: "success", data: links });
+};
+
+export const approveClassLink: RequestHandler = async (req, res) => {
+  fields(req.body, ["studentId", "parentId", "parentEmail", "verified"]);
+  check(
+    req.body.verified === true,
+    "Confirm that you verified the relationship",
+  );
+  const studentId = recordId(req.body.studentId);
+  const parentId = req.body.parentId ? recordId(req.body.parentId) : null;
+  const parentEmail = parentId ? null : email(req.body.parentEmail);
+  await mongoose.connection.transaction(async (session) => {
+    const context = await teachingContext(req, session, true);
+    const roster = await classRoster(context, session);
+    check(
+      roster.some((item) => item.studentId.equals(studentId)),
+      "Student is outside your assigned class",
+      404,
+    );
+    const parent = await Parent.findOne({
+      ...(parentId
+        ? { _id: parentId, pendingChildren: studentId }
+        : { email: parentEmail }),
+      status: "active",
+    })
+      .select("children")
+      .session(session)
+      .lean();
+    check(
+      parent,
+      parentId
+        ? "This request is unavailable"
+        : "No active parent matches that email",
+      404,
+    );
+    check(
+      !parent.children.some((item) => item.equals(studentId)),
+      "This relationship is already approved",
+      409,
+    );
+    await reserveGuardianSlot(studentId, session);
+    await Parent.updateOne(
+      { _id: parent._id },
+      {
+        $pull: { pendingChildren: studentId },
+        $addToSet: { children: studentId },
+        $inc: { __v: 1 },
+      },
+      { session },
+    );
+    await teacherAudit(
+      session,
+      req.teacher!,
+      parentId ? "child link approved" : "child link created",
+      "parent",
+      parent._id,
+      { studentId, verified: true, ...context.scope },
+    );
+  });
+  res.json({ status: "success" });
+};

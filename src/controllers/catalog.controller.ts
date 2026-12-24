@@ -12,6 +12,7 @@ import {
 import Teacher from "../models/teacher.model.js";
 import Student from "../models/student.model.js";
 import { FeeStructure } from "../models/fees.model.js";
+import { ClassOfferings } from "../models/teaching.model.js";
 import { School } from "../models/platform.model.js";
 import { exposeAccountId } from "../helpers/accountId.js";
 import { check, fields, text } from "../helpers/platform.js";
@@ -275,6 +276,8 @@ async function catalogReference(
 ) {
   const id = item._id;
   if (kind === "subjects") {
+    if (await ClassOfferings.exists({ "subjects.subjectId": id }).session(session))
+      return "class subject offerings";
     if (await TeacherAssignment.exists({ subjectId: id }).session(session))
       return "teacher assignments";
     if (await Teacher.exists({ subjects: id }).session(session))
