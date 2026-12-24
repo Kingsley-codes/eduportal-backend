@@ -11,10 +11,11 @@ import {
 } from "../models/academics.model.js";
 import Teacher from "../models/teacher.model.js";
 import Student from "../models/student.model.js";
+import { FeeStructure } from "../models/fees.model.js";
 import { School } from "../models/platform.model.js";
 import { exposeAccountId } from "../helpers/accountId.js";
 import { check, fields, text } from "../helpers/platform.js";
-import { recordId } from "../services/family.service.js";
+import { escapeRegex, recordId } from "../services/family.service.js";
 import {
   audit,
   requireVersion,
@@ -248,6 +249,105 @@ export function saveCatalog(kind: Kind): RequestHandler {
       return after;
     });
     res.status(id ? 200 : 201).json({ status: "success", data: result });
+  };
+}
+
+async function catalogReference(
+  kind: Kind,
+  item: CatalogRecord,
+  session: ClientSession,
+) {
+  const id = item._id;
+  if (kind === "subjects") {
+    if (await TeacherAssignment.exists({ subjectId: id }).session(session))
+      return "teacher assignments";
+    if (await Teacher.exists({ subjects: id }).session(session))
+      return "teacher records";
+    return undefined;
+  }
+
+  const field = {
+    levels: "levelId",
+    classes: "armId",
+    departments: "departmentId",
+  }[kind];
+  const reference = { [field]: id };
+  if (
+    await Enrollment.exists({
+      $or: [reference, { [`promotion.${field}`]: id }],
+    }).session(session)
+  )
+    return "student enrollments or promotion decisions";
+  if (await FeeStructure.exists(reference).session(session))
+    return "fee structures";
+
+  if (kind === "levels") {
+    if (await ClassArm.exists({ levelId: id }).session(session))
+      return "classes";
+    if (await Department.exists({ levelIds: id }).session(session))
+      return "departments";
+    const className = new RegExp(`^${escapeRegex(item.name)}$`, "i");
+    if (
+      await Student.exists({
+        $or: [{ levelId: id }, { levelId: null, class: className }],
+      }).session(session)
+    )
+      return "student records";
+  } else if (kind === "classes") {
+    if (await TeacherAssignment.exists({ armId: id }).session(session))
+      return "teacher assignments";
+    if (await Teacher.exists({ assignedClass: id }).session(session))
+      return "teacher records";
+    if (await Student.exists({ armId: id }).session(session))
+      return "student records";
+    const level = item.levelId
+      ? await ClassLevel.findById(item.levelId)
+          .select("name")
+          .session(session)
+          .lean()
+      : null;
+    if (level) {
+      const className = new RegExp(
+        `^${escapeRegex(`${level.name} ${item.name}`)}$`,
+        "i",
+      );
+      if (
+        await Student.exists({ armId: null, class: className }).session(session)
+      )
+        return "student records";
+    }
+  } else {
+    if (await ClassArm.exists({ departmentId: id }).session(session))
+      return "classes";
+    const department = new RegExp(`^${escapeRegex(item.name)}$`, "i");
+    if (await Student.exists({ department }).session(session))
+      return "student records";
+  }
+  return undefined;
+}
+
+export function deleteCatalog(kind: Kind): RequestHandler {
+  return async (req, res) => {
+    const id = recordId(req.params.id);
+    fields(req.body, ["version"]);
+    const Model = catalogs[kind] as unknown as mongoose.Model<CatalogRecord>;
+    await mongoose.connection.transaction(async (session) => {
+      await writeAcademicContext(session);
+      const item = await Model.findById(id).session(session).lean();
+      check(item, "Record not found", 404);
+      requireVersion(req.body.version, item.__v ?? 0);
+      const reference = await catalogReference(kind, item, session);
+      check(
+        !reference,
+        `This record is used by ${reference}. Mark it inactive to retire it.`,
+        409,
+      );
+      await Model.deleteOne({ _id: id }).session(session);
+      await audit(session, req.admin!, "academic record deleted", kind, id, {
+        before: item,
+      });
+    });
+    res.json({ status: "success" });
   };
 }
 

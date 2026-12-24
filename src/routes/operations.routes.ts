@@ -6,6 +6,7 @@ import {
 import {
   catalog,
   saveCatalog,
+  deleteCatalog,
   assignmentOptions,
   listAssignments,
   setAssignment,
@@ -63,6 +64,12 @@ for (const kind of ["levels", "classes", "departments", "subjects"] as const) {
     adminAuthenticate,
     records,
     saveCatalog(kind),
+  );
+  router.delete(
+    `/academics/${kind}/:id`,
+    adminAuthenticate,
+    records,
+    deleteCatalog(kind),
   );
 }
 router.get(
