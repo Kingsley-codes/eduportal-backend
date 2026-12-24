@@ -228,16 +228,43 @@ export const saveFee: RequestHandler = async (req, res) => {
     "sessionId",
     "termId",
     "levelId",
+    "levelIds",
     "armId",
     "departmentId",
     "items",
     "version",
     "replaces",
   ]);
-  const scope = feeScope(req.body);
-  const lines = feeItems(req.body.items);
   const id = req.params.id ? recordId(req.params.id) : null;
   const replaces = req.body.replaces ? recordId(req.body.replaces) : undefined;
+  const batch = Object.hasOwn(req.body, "levelIds");
+  let scopes: ReturnType<typeof feeScope>[];
+  if (batch) {
+    check(
+      !id &&
+        !replaces &&
+        !Object.hasOwn(req.body, "levelId") &&
+        !req.body.armId &&
+        !req.body.departmentId,
+      "Multiple levels can only be selected when creating level-wide fee structures",
+    );
+    const selected: unknown = req.body.levelIds;
+    check(
+      Array.isArray(selected) && selected.length > 0,
+      "Select at least one class level",
+    );
+    const levelIds = selected.map(recordId);
+    check(
+      new Set(levelIds.map(String)).size === levelIds.length,
+      "Select each class level only once",
+    );
+    scopes = levelIds.map((levelId) => feeScope({ ...req.body, levelId }));
+  } else {
+    scopes = [feeScope(req.body)];
+  }
+  const [firstScope] = scopes;
+  check(firstScope, "Select at least one class level");
+  const lines = feeItems(req.body.items);
   const result = await mongoose.connection.transaction(async (session) => {
     const before =
       id && (await FeeStructure.findById(id).session(session).lean());
@@ -253,64 +280,68 @@ export const saveFee: RequestHandler = async (req, res) => {
         String(before.replaces ?? "") === String(replaces ?? ""),
         "A revision's source cannot be changed",
       );
-      if (String(before.termId) !== String(scope.termId))
+      if (String(before.termId) !== String(firstScope.termId))
         await editableFeeTerm(feeScope(before), session);
     }
-    const activeTerm = await editableFeeTerm(scope, session);
-    const label = await scopeLabel(scope, session);
-    if (activeTerm) {
-      check(
-        !replaces,
-        "Approved fees in the active term cannot be revised",
-        409,
+    const activeTerm = await editableFeeTerm(firstScope, session);
+    const saved = [];
+    for (const scope of scopes) {
+      const label = await scopeLabel(scope, session);
+      if (activeTerm) {
+        check(
+          !replaces,
+          "Approved fees in the active term cannot be revised",
+          409,
+        );
+        await requireUncoveredScope(scope, session);
+      }
+      if (replaces) {
+        const original = await FeeStructure.findOne({
+          _id: replaces,
+          status: "approved",
+        })
+          .session(session)
+          .lean();
+        check(
+          original && sameScope(feeScope(original), scope),
+          "The revision must match the currently approved fee scope",
+          409,
+        );
+      }
+      const changes = {
+        ...scope,
+        ...lines,
+        scopeLabel: label,
+        status: "draft",
+        ...(replaces ? { replaces } : {}),
+      };
+      const after = before
+        ? await FeeStructure.findByIdAndUpdate(
+            before._id,
+            {
+              $set: changes,
+              $unset: { reason: 1, reviewerId: 1, reviewedAt: 1 },
+              $inc: { version: 1 },
+            },
+            { session, returnDocument: "after", runValidators: true },
+          ).lean()
+        : (
+            await new FeeStructure({ ...changes, authorId: req.admin! }).save({
+              session,
+            })
+          ).toObject();
+      check(after, "Unable to save fee structure", 500);
+      await audit(
+        session,
+        req.admin!,
+        before ? "fee draft updated" : "fee draft created",
+        "fee structure",
+        after._id,
+        { before, after },
       );
-      await requireUncoveredScope(scope, session);
+      saved.push(after);
     }
-    if (replaces) {
-      const original = await FeeStructure.findOne({
-        _id: replaces,
-        status: "approved",
-      })
-        .session(session)
-        .lean();
-      check(
-        original && sameScope(feeScope(original), scope),
-        "The revision must match the currently approved fee scope",
-        409,
-      );
-    }
-    const changes = {
-      ...scope,
-      ...lines,
-      scopeLabel: label,
-      status: "draft",
-      ...(replaces ? { replaces } : {}),
-    };
-    const after = before
-      ? await FeeStructure.findByIdAndUpdate(
-          before._id,
-          {
-            $set: changes,
-            $unset: { reason: 1, reviewerId: 1, reviewedAt: 1 },
-            $inc: { version: 1 },
-          },
-          { session, returnDocument: "after", runValidators: true },
-        ).lean()
-      : (
-          await new FeeStructure({ ...changes, authorId: req.admin! }).save({
-            session,
-          })
-        ).toObject();
-    check(after, "Unable to save fee structure", 500);
-    await audit(
-      session,
-      req.admin!,
-      before ? "fee draft updated" : "fee draft created",
-      "fee structure",
-      after._id,
-      { before, after },
-    );
-    return after;
+    return batch ? saved : saved[0];
   });
   res.status(id ? 200 : 201).json({ status: "success", data: result });
 };

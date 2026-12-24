@@ -8,7 +8,9 @@ import { MongoMemoryReplSet } from "mongodb-memory-server";
 import app from "../src/app.js";
 import Admin from "../src/models/admin.model.js";
 import Teacher from "../src/models/teacher.model.js";
-import AuditLog from "../src/models/audit.log.model.js";
+import AuditLog, { backfillAuditReferences } from "../src/models/audit.log.model.js";
+import { AcademicSession, ClassLevel } from "../src/models/academics.model.js";
+import { FeeStructure } from "../src/models/fees.model.js";
 import {
   AccountToken,
   EmailJob,
@@ -178,6 +180,73 @@ test("staff invitation, setup, single use and audit are transactional", async ()
   assert.equal(await AuditLog.countDocuments({ targetId: id }), 2);
   assert.equal(await StatusHistory.countDocuments({ accountId: id }), 2);
 });
+test("audit IDs are stored independently and backfill preserves assigned IDs", async () => {
+  const current = await AuditLog.create({ action: "new audit event" });
+  assert.match(current.customId, /^AUD-[A-F0-9]{32}$/);
+  assert.equal((await AuditLog.findById(current._id))?.customId, current.customId);
+
+  const oldId = new mongoose.Types.ObjectId();
+  const oldReference = `AUD-${BigInt(`0x${oldId.toHexString()}`).toString(36).toUpperCase()}`;
+  const missingId = new mongoose.Types.ObjectId();
+  await AuditLog.collection.insertMany([
+    { _id: oldId, action: "legacy derived ID", customId: oldReference },
+    { _id: missingId, action: "legacy missing ID" },
+  ]);
+
+  await backfillAuditReferences();
+  const derivedReplaced = (await AuditLog.findById(oldId))?.customId;
+  const missingAssigned = (await AuditLog.findById(missingId))?.customId;
+  assert.ok(derivedReplaced && missingAssigned);
+  assert.match(derivedReplaced, /^AUD-[A-F0-9]{32}$/);
+  assert.match(missingAssigned, /^AUD-[A-F0-9]{32}$/);
+  assert.equal(new Set([current.customId, derivedReplaced, missingAssigned]).size, 3);
+
+  await backfillAuditReferences();
+  assert.equal((await AuditLog.findById(oldId))?.customId, derivedReplaced);
+  assert.equal((await AuditLog.findById(missingId))?.customId, missingAssigned);
+  assert.equal((await AuditLog.findById(current._id))?.customId, current.customId);
+});
+
+test("creating fee drafts for multiple levels saves all or none", async () => {
+  const first = await ClassLevel.create({ name: "JSS 1", key: "jss 1" });
+  const second = await ClassLevel.create({ name: "JSS 2", key: "jss 2" });
+  const start = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const end = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const session = await AcademicSession.create({
+    name: "New year",
+    key: "new year",
+    start,
+    end,
+    terms: [{ name: "First term", start, end }],
+  });
+  const payload = {
+    sessionId: session._id,
+    termId: session.terms[0]!._id,
+    items: [{ name: "Tuition", amountKobo: 50000 }],
+  };
+  const invalid = await request("/api/admin/fees", "POST", {
+    ...payload,
+    levelIds: [first._id, new mongoose.Types.ObjectId()],
+  });
+  assert.equal(invalid.status, 409);
+  assert.equal(await FeeStructure.countDocuments(), 0);
+
+  const saved = await request("/api/admin/fees", "POST", {
+    ...payload,
+    levelIds: [first._id, second._id],
+  });
+  assert.equal(saved.status, 201);
+  const { data: drafts } = await saved.json();
+  assert.deepEqual(
+    drafts.map((draft: { scopeLabel: string }) => draft.scopeLabel),
+    ["JSS 1", "JSS 2"],
+  );
+  assert.equal(
+    await FeeStructure.countDocuments({ status: "draft", totalKobo: 50000 }),
+    2,
+  );
+});
+
 test("non-super admins and anonymous users cannot create or read staff", async () => {
   for (const role of ["finance", "admissions", "records"]) {
     await Admin.updateOne({ _id: adminId }, { role });

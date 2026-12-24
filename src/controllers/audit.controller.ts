@@ -1,5 +1,5 @@
 import type { RequestHandler } from "express";
-import AuditLog, { auditReference } from "../models/audit.log.model.js";
+import AuditLog, { ensureAuditReference } from "../models/audit.log.model.js";
 import Admin from "../models/admin.model.js";
 import { check, text } from "../helpers/platform.js";
 import { escapeRegex, recordId } from "../services/family.service.js";
@@ -129,10 +129,12 @@ export const listAudit: RequestHandler = async (req, res) => {
   res.json({
     status: "success",
     data: {
-      items: entries.map((entry) => ({
-        ...entry,
-        customId: entry.customId ?? auditReference(entry._id),
-      })),
+      items: await Promise.all(
+        entries.map(async (entry) => ({
+          ...entry,
+          customId: await ensureAuditReference(entry),
+        })),
+      ),
       page,
       total,
       pageSize: 25,
@@ -152,7 +154,7 @@ export const auditDetail: RequestHandler = async (req, res) => {
     status: "success",
     data: {
       ...event,
-      customId: event.customId ?? auditReference(event._id),
+      customId: await ensureAuditReference(event),
       details: redact(event.details),
     },
   });
