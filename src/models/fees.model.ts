@@ -133,3 +133,39 @@ const assessment = new Schema(
 assessment.index({ studentId: 1, termId: 1 }, { unique: true });
 assessment.index({ sessionId: 1, termId: 1, status: 1 });
 export const FeeAssessment = model("FeeAssessment", assessment);
+
+const ledgerEntry = new Schema(
+  {
+    studentId: { type: objectId, required: true, index: true },
+    assessmentId: { type: objectId, required: true, index: true },
+    parentId: { type: objectId, default: null },
+    kind: {
+      type: String,
+      enum: ["online", "cash", "transfer", "refund", "reversal", "adjustment"],
+      required: true,
+    },
+    amountKobo: { type: Number, required: true, validate: Number.isSafeInteger },
+    currency: { type: String, default: "NGN", required: true },
+    status: {
+      type: String,
+      enum: ["pending", "successful", "failed", "reversed"],
+      default: "pending",
+      required: true,
+    },
+    provider: { type: String, enum: ["flutterwave", "manual"], required: true },
+    providerReference: { type: String, sparse: true },
+    txRef: { type: String, sparse: true },
+    linkedEntryId: { type: objectId, default: null },
+    method: String,
+    notes: String,
+    reason: String,
+    actorId: { type: objectId, default: null },
+    verifiedAt: Date,
+    providerData: Schema.Types.Mixed,
+  },
+  { timestamps: true },
+);
+ledgerEntry.index({ txRef: 1 }, { unique: true, sparse: true });
+ledgerEntry.index({ provider: 1, providerReference: 1 }, { unique: true, sparse: true });
+ledgerEntry.index({ assessmentId: 1, status: 1, createdAt: -1 });
+export const FeeLedgerEntry = model("FeeLedgerEntry", ledgerEntry);

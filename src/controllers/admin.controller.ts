@@ -178,13 +178,14 @@ export function updateAccount(
       "status",
       "reason",
       "version",
+      "suspendedUntil",
     ]);
 
     const category =
       fixedCategory ?? (req.params.category as "admin" | "teacher");
     const isStaff = category === "admin" || category === "teacher";
     if (!isStaff) {
-      fields(req.body, ["status", "reason", "version"]);
+      fields(req.body, ["status", "reason", "version", ...(category === "student" ? ["suspendedUntil"] : [])]);
       check(req.body.status !== undefined, "A status is required");
     }
 
@@ -234,6 +235,15 @@ export function updateAccount(
           409,
         );
         account.status = req.body.status;
+        if (category === "student") {
+          if (req.body.status === "suspended" && req.body.suspendedUntil) {
+            const until = new Date(req.body.suspendedUntil);
+            check(!Number.isNaN(until.getTime()) && until > new Date(), "Suspension expiry must be a future date");
+            account.set("suspendedUntil", until);
+          } else {
+            account.set("suspendedUntil", null);
+          }
+        }
       }
       if (req.body.role !== undefined) {
         check(

@@ -97,7 +97,7 @@ export const previewChild: RequestHandler = async (req, res) => {
 
 export const listOwnChildren: RequestHandler = async (req, res) => {
   const parent = await Parent.findById(req.parent)
-    .select("children pendingChildren")
+    .select("children pendingChildren childRequests")
     .lean();
   check(parent, "Parent account not found", 404);
   const students = await Student.find({
@@ -106,6 +106,8 @@ export const listOwnChildren: RequestHandler = async (req, res) => {
   })
     .select(studentSummary)
     .lean();
+  const requestStudents = await Student.find({ _id: { $in: (parent.childRequests ?? []).map(({ studentId }) => studentId) } }).select(studentSummary).lean();
+  const requestById = new Map(requestStudents.map((student) => [String(student._id), student]));
   res.json({
     status: "success",
     data: {
@@ -114,6 +116,7 @@ export const listOwnChildren: RequestHandler = async (req, res) => {
         status: student.status,
       })),
       pendingCount: parent.pendingChildren?.length ?? 0,
+      requests: (parent.childRequests ?? []).map((request) => ({ ...request, child: requestById.get(String(request.studentId)) ? studentPreview(requestById.get(String(request.studentId))!) : null })),
     },
   });
 };
@@ -151,6 +154,7 @@ export const requestChildren: RequestHandler = async (req, res) => {
       { _id: parent._id },
       {
         $addToSet: { pendingChildren: { $each: added } },
+        $push: { childRequests: { $each: added.map((studentId) => ({ studentId, status: "pending", requestedAt: new Date() })) } },
         $inc: { __v: 1 },
       },
       { session },

@@ -3,7 +3,7 @@ import mongoose, { type ClientSession, type Types } from "mongoose";
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { check, newToken } from "../helpers/platform.js";
-import { CourseworkSubmission, Scorebook } from "../models/coursework.model.js";
+import { CourseworkScore, CourseworkSubmission, Scorebook } from "../models/coursework.model.js";
 import { MediaCleanup } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
 import { authorizedBook, bookRoster } from "../services/coursework.service.js";
@@ -14,6 +14,8 @@ import {
 } from "../services/media.service.js";
 import { teachingContext } from "../services/teaching.service.js";
 import { studentOffering } from "./student-subjects.controller.js";
+import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
+import { netPaidForAssessment } from "../services/fee-assessments.service.js";
 
 async function studentTasks(
   studentId: Types.ObjectId,
@@ -67,6 +69,14 @@ export const readStudentAssignments: RequestHandler = async (req, res) => {
   })
     .select("bookId componentId createdAt")
     .lean();
+  const scores = await CourseworkScore.find({
+    enrollmentId: { $in: tasks.map(({ enrollmentId }) => enrollmentId) },
+    bookId: { $in: tasks.map(({ bookId }) => bookId) },
+  }).select("bookId componentId units feedback").lean();
+  const termId = tasks[0] && (await Scorebook.findById(tasks[0].bookId).select("termId").lean())?.termId;
+  const assessment = termId ? await FeeAssessment.findOne({ studentId: req.student!, termId, status: "configured" }).lean() : null;
+  const ledger = assessment ? await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean() : [];
+  const resultsAllowed = Boolean(assessment && netPaidForAssessment(assessment.totalKobo, ledger) >= assessment.totalKobo);
   res.json({
     status: "success",
     data: tasks.map((task) => ({
@@ -76,6 +86,9 @@ export const readStudentAssignments: RequestHandler = async (req, res) => {
           ({ bookId, componentId }) =>
             bookId.equals(task.bookId) && componentId.equals(task.componentId),
         )?.createdAt ?? null,
+      overdue: !task.accepting,
+      graded: resultsAllowed && scores.some((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)),
+      ...(resultsAllowed ? { score: scores.find((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)) ?? null } : {}),
     })),
   });
 };

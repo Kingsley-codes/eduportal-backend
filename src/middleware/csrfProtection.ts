@@ -65,6 +65,7 @@ export function csrfProtection(
     "/api/auth/parent/login",
     "/api/auth/parent/signup",
     "/api/auth/parent/refresh",
+    "/api/payments/flutterwave/webhook",
   ]);
   const routePath = `${req.baseUrl}${req.path}`;
   if (SAFE_METHODS.has(req.method) || publicPostPaths.has(routePath)) {

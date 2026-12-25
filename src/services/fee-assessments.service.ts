@@ -1,6 +1,6 @@
 import type { ClientSession, Types } from "mongoose";
 import { Enrollment } from "../models/academics.model.js";
-import { FeeAssessment, FeeStructure } from "../models/fees.model.js";
+import { FeeAssessment, FeeLedgerEntry, FeeStructure } from "../models/fees.model.js";
 import Student from "../models/student.model.js";
 import { resolveTerm } from "./academics.service.js";
 
@@ -19,7 +19,25 @@ export async function feeAssessmentsForStudents(
     .select("studentId sessionName termName className items totalKobo status")
     .sort({ createdAt: -1, _id: -1 })
     .lean();
-  return { items, students };
+  const ledger = await FeeLedgerEntry.find({ assessmentId: { $in: items.map(({ _id }) => _id) } }).lean();
+  const payments = new Map<string, typeof ledger>();
+  for (const entry of ledger) {
+    const key = String(entry.assessmentId);
+    payments.set(key, [...(payments.get(key) ?? []), entry]);
+  }
+  return {
+    items: items.map((item) => {
+      const entries = payments.get(String(item._id)) ?? [];
+      const paidKobo = netPaidForAssessment(item.totalKobo, entries);
+      return { ...item, paidKobo, balanceKobo: Math.max(0, item.totalKobo - paidKobo), paymentStatus: item.status !== "configured" ? "not_configured" : paidKobo >= item.totalKobo ? "paid" : paidKobo > 0 ? "partial" : "unpaid" };
+    }),
+    students,
+  };
+}
+
+export function netPaidForAssessment(totalKobo: number, entries: readonly { kind: string; status: string; amountKobo: number }[]) {
+  const paid = entries.reduce((total, item) => item.status !== "successful" ? total : total + (["refund", "reversal"].includes(item.kind) ? -item.amountKobo : item.amountKobo), 0);
+  return Math.max(0, Math.min(totalKobo, paid));
 }
 
 function scopeKey(

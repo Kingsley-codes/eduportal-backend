@@ -11,7 +11,7 @@ import {
   registrationLimiter,
   applicationStatusLimiter,
 } from "../middleware/rateLimit.js";
-import { studentAuthenticate } from "../middleware/authenticationMiddleware.js";
+import { studentAuthenticate, studentReadOnlyAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
   readStudentSubjects,
   saveStudentSubjects,
@@ -23,6 +23,7 @@ import {
   registrationStatus,
   updateProfile,
 } from "../controllers/student.controller.js";
+import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
 
 const router: Router = Router();
 
@@ -42,18 +43,34 @@ router.post(
   applicationStatusLimiter,
   registrationStatus,
 );
-router.get("/fees", studentAuthenticate, listOwnFeeAssessments);
-router.get("/subjects", studentAuthenticate, readStudentSubjects);
+router.get("/fees", studentReadOnlyAuthenticate, listOwnFeeAssessments);
+router.get("/profile", studentReadOnlyAuthenticate, (req, res, next) => {
+  req.params.studentId = String(req.student);
+  return childProfile()(req, res, next);
+});
+router.get("/attendance", studentReadOnlyAuthenticate, (req, res, next) => {
+  req.params.studentId = String(req.student);
+  return childAttendance()(req, res, next);
+});
+router.get("/results", studentReadOnlyAuthenticate, (req, res, next) => {
+  req.params.studentId = String(req.student);
+  return childResults()(req, res, next);
+});
+router.get("/assignments", studentReadOnlyAuthenticate, (req, res, next) => {
+  req.params.studentId = String(req.student);
+  return childAssignments()(req, res, next);
+});
+router.get("/subjects", studentReadOnlyAuthenticate, readStudentSubjects);
 router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
-router.get("/coursework", studentAuthenticate, readStudentAssignments);
-router.get("/scores", studentAuthenticate, readStudentScores);
+router.get("/coursework", studentReadOnlyAuthenticate, readStudentAssignments);
+router.get("/scores", studentReadOnlyAuthenticate, readStudentScores);
 router.post(
   "/coursework/:bookId/components/:componentId/submission",
   studentAuthenticate,
   submissionUpload,
   submitAssignment,
 );
-router.get("/notices", studentAuthenticate, readClassNotices("student"));
+router.get("/notices", studentReadOnlyAuthenticate, readClassNotices("student"));
 
 // Lets a signed-in student update their own name or phone number.
 router.patch("/profile/student", studentAuthenticate, updateProfile);

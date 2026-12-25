@@ -76,6 +76,14 @@ const parentSchema = new Schema(
     pendingChildren: [
       { type: Schema.Types.ObjectId, ref: "Student", index: true },
     ],
+    childRequests: [
+      {
+        studentId: { type: Schema.Types.ObjectId, ref: "Student", required: true },
+        status: { type: String, enum: ["pending", "approved", "rejected"], required: true },
+        requestedAt: { type: Date, required: true },
+        reviewedAt: Date,
+      },
+    ],
   },
   { timestamps: true },
 );

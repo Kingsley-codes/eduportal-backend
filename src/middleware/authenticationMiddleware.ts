@@ -60,6 +60,7 @@ type FindAccount = (id: string) => PromiseLike<AuthAccount | null>;
 function createAuthMiddleware(
   principal: PrincipalType,
   findAccount: FindAccount,
+  allowSuspendedRead = false,
 ): RequestHandler {
   return async (
     req: Request,
@@ -116,7 +117,9 @@ function createAuthMiddleware(
       }
 
       // 5. Check account status
-      const accessError = userAccessError(currentUser);
+      const accessError = allowSuspendedRead && currentUser.status === "suspended"
+        ? null
+        : userAccessError(currentUser);
 
       if (accessError) {
         res.status(403).json(accessError);
@@ -137,8 +140,27 @@ function createAuthMiddleware(
 // Student authentication
 export const studentAuthenticate: RequestHandler = createAuthMiddleware(
   "student",
-  (id) => Student.findById(id).select("_id status +sessionVersion"),
+  (id) => studentForAuthentication(id),
 );
+
+/** Suspended students retain GET access to their own read-only school records. */
+export const studentReadOnlyAuthenticate: RequestHandler = createAuthMiddleware(
+  "student",
+  (id) => studentForAuthentication(id),
+  true,
+);
+
+async function studentForAuthentication(id: string) {
+  const student = await Student.findById(id).select("_id status suspendedUntil +sessionVersion");
+  if (student?.status === "suspended" && student.suspendedUntil && student.suspendedUntil <= new Date()) {
+    return Student.findOneAndUpdate(
+      { _id: student._id, status: "suspended", suspendedUntil: { $lte: new Date() } },
+      { $set: { status: "active", suspendedUntil: null }, $inc: { sessionVersion: 1, __v: 1 } },
+      { returnDocument: "after" },
+    ).select("_id status suspendedUntil +sessionVersion");
+  }
+  return student;
+}
 
 // Teacher authentication
 export const teacherAuthenticate: RequestHandler = createAuthMiddleware(

@@ -17,6 +17,7 @@ import teacherRouter from "./routes/teacher.routes.js";
 import parentRouter from "./routes/parent.routes.js";
 import studentRouter from "./routes/student.routes.js";
 import { HttpError } from "./helpers/platform.js";
+import { flutterwaveWebhook } from "./controllers/payments.controller.js";
 
 const allowedOrigins = [
   process.env.FRONTEND_URL,
@@ -97,6 +98,7 @@ app.use("/api/teacher", teacherRouter);
 app.use("/api/parent", parentRouter);
 app.use("/api/student", studentRouter);
 app.use("/api/school", schoolRouter);
+app.post("/api/payments/flutterwave/webhook", flutterwaveWebhook);
 
 app.get("/api", (_req, res) => {
   res.json({ message: "Hello from Express API!" });

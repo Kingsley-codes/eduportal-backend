@@ -442,12 +442,16 @@ export const reviewChild: RequestHandler = async (req, res) => {
       { _id: parent._id },
       {
         $pull: { pendingChildren: studentId },
+        $set: {
+          "childRequests.$[request].status": decision === "approve" ? "approved" : "rejected",
+          "childRequests.$[request].reviewedAt": new Date(),
+        },
         ...(decision === "approve"
           ? { $addToSet: { children: studentId } }
           : {}),
         $inc: { __v: 1 },
       },
-      { session },
+      { session, arrayFilters: [{ "request.studentId": studentId, "request.status": "pending" }] },
     );
     await AuditLog.create(
       [

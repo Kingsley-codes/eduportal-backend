@@ -114,6 +114,7 @@ const studentSchema = new Schema(
       enum: ["active", "pending", "suspended", "expelled"],
       default: "pending",
     },
+    suspendedUntil: { type: Date, default: null },
     sessionVersion: {
       type: Number,
       default: 0,

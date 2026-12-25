@@ -13,6 +13,8 @@ import {
   listParentContacts,
   readClassNotices,
 } from "../controllers/class-communication.controller.js";
+import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
+import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
 
 const router: Router = Router();
 
@@ -20,6 +22,13 @@ const router: Router = Router();
 router.patch("/profile/parent", parentAuthenticate, updateProfile);
 router.get("/children", parentAuthenticate, listOwnChildren);
 router.get("/fees", parentAuthenticate, listOwnFeeAssessments);
+router.get("/fees/:assessmentId/ledger", parentAuthenticate, parentFeeLedger);
+router.post("/fees/payments", parentAuthenticate, initializePayment);
+router.get("/fees/payments/:reference/verify", parentAuthenticate, verifyOwnPayment);
+router.get("/children/:studentId/profile", parentAuthenticate, childProfile(true));
+router.get("/children/:studentId/attendance", parentAuthenticate, childAttendance(true));
+router.get("/children/:studentId/assignments", parentAuthenticate, childAssignments(true));
+router.get("/children/:studentId/results", parentAuthenticate, childResults(true));
 router.get("/contacts", parentAuthenticate, listParentContacts);
 router.get(
   "/messages/:studentId",

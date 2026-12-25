@@ -38,6 +38,7 @@ import {
   listFees,
   saveFee,
 } from "../controllers/admin-fees.controller.js";
+import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, reversePayment } from "../controllers/payments.controller.js";
 
 const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
@@ -148,6 +149,12 @@ router.get("/audit/filters", auditFilters);
 router.get("/audit/:id", auditDetail);
 
 router.use("/fees", adminAuthenticate, finance);
+router.get("/fees/ledger", listFinanceLedger);
+router.post("/fees/payments/manual", recordManualPayment);
+router.post("/fees/refunds/online", initiateOnlineRefund);
+router.post("/fees/refunds/manual", recordManualRefund);
+router.post("/fees/reversals", reversePayment);
+router.post("/fees/refunds/:id/refresh", refreshRefundStatus);
 router.get("/fees", listFees);
 router.get("/fees/assessments", listFeeAssessments);
 router.post("/fees", saveFee);

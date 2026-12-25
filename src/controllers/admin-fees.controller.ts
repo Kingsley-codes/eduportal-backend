@@ -6,7 +6,7 @@ import {
   ClassLevel,
   Department,
 } from "../models/academics.model.js";
-import { FeeAssessment, FeeStructure } from "../models/fees.model.js";
+import { FeeAssessment, FeeLedgerEntry, FeeStructure } from "../models/fees.model.js";
 import Student from "../models/student.model.js";
 import {
   assessTermFees,
@@ -468,11 +468,20 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
     .select("firstName lastName email StudentID studentID")
     .lean();
   const byStudent = new Map(students.map((item) => [String(item._id), item]));
+  const ledger = await FeeLedgerEntry.find({ assessmentId: { $in: items.map(({ _id }) => _id) } }).lean();
+  const byAssessment = new Map<string, typeof ledger>();
+  for (const item of ledger) {
+    const key = String(item.assessmentId);
+    byAssessment.set(key, [...(byAssessment.get(key) ?? []), item]);
+  }
   res.json({
     status: "success",
     data: {
       items: items.map((item) => ({
         ...item,
+        paidKobo: Math.max(0, (byAssessment.get(String(item._id)) ?? []).reduce((sum, entry) => sum + (entry.status !== "successful" ? 0 : ["refund", "reversal"].includes(entry.kind) ? -entry.amountKobo : entry.amountKobo), 0)),
+        balanceKobo: Math.max(0, item.totalKobo - Math.max(0, (byAssessment.get(String(item._id)) ?? []).reduce((sum, entry) => sum + (entry.status !== "successful" ? 0 : ["refund", "reversal"].includes(entry.kind) ? -entry.amountKobo : entry.amountKobo), 0))),
+        payments: byAssessment.get(String(item._id)) ?? [],
         student: byStudent.get(String(item.studentId)),
       })),
       total,

@@ -7,6 +7,8 @@ import {
   type assessmentKinds,
 } from "../models/coursework.model.js";
 import { studentOffering } from "./student-subjects.controller.js";
+import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
+import { netPaidForAssessment } from "../services/fee-assessments.service.js";
 
 type PublishedScore = {
   componentId: Types.ObjectId;
@@ -23,6 +25,16 @@ export const readStudentScores: RequestHandler = async (req, res) => {
 
   const choice = await studentOffering(req.student);
   if (!choice) {
+    res.json({ status: "success", data: [] });
+    return;
+  }
+  const assessment = await FeeAssessment.findOne({ studentId: req.student, termId: choice.selector.termId, status: "configured" }).lean();
+  if (!assessment) {
+    res.json({ status: "success", data: [] });
+    return;
+  }
+  const ledger = await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean();
+  if (netPaidForAssessment(assessment.totalKobo, ledger) < assessment.totalKobo) {
     res.json({ status: "success", data: [] });
     return;
   }
