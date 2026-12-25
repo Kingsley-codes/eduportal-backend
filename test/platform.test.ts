@@ -398,7 +398,7 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   });
   await expectTeacher(`${subjectPath}/assessment`, 200, "PATCH", assessment);
   await expectTeacher(`${mathPath}/assessment`, 200, "PATCH", {
-    version: 0, components: [{ label: "Exam", kind: "exam", marks: "100" }],
+    version: 0, components: [{ label: "Test 1", kind: "test", marks: "100" }],
   });
   const [artBook] = await expectTeacher(`${subjectPath}/coursework`, 200);
   const [mathBook] = await expectTeacher(`${mathPath}/coursework`, 200);
@@ -463,14 +463,35 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   assert.equal((await previewImport(docx, "marks.docx")).hash, preview.hash);
   await expectTeacher(`${portfolio}/imports/confirm`, 409, "POST", { version: 3, hash: preview.hash, changes: scores("1") });
   await expectTeacher(`${portfolio}/imports/confirm`, 200, "POST", { version: 3, hash: preview.hash, changes: scores("0") });
+  async function readScores(cookie = studentCookie, query = "") {
+    const response = await request(`/api/student/scores${query}`, "GET", undefined, cookie);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    return (await response.json()).data as { assessment: string; units: number; maxUnits: number }[];
+  }
+  assert.deepEqual(await readScores(), []);
   await expectTeacher(`${portfolio}/publication`, 200, "PATCH", { version: 4, published: true });
+  assert.deepEqual((await readScores()).map(({ assessment, units }) => [assessment, units]), [["Portfolio", 0]]);
   await expectTeacher(`${portfolio}/scores`, 400, "PATCH", { version: 5, changes: scores("34") });
   await expectTeacher(`${portfolio}/scores`, 200, "PATCH", { version: 5, changes: scores("34"), reason: "Corrected grading sheet" });
-  await expectTeacher(`${exam}/scores`, 200, "PATCH", { version: 6, changes: scores("55") });
+  await expectTeacher(`${exam}/scores`, 200, "PATCH", { version: 6, changes: [
+    { enrollmentId: enrollmentIds[0], marks: "55" }, { enrollmentId: enrollmentIds[1], marks: "48" },
+  ] });
   await expectTeacher(`${exam}/publication`, 403, "PATCH", { version: 7, published: true });
+  assert.equal((await readScores()).some(({ assessment }) => assessment === "Exam"), false);
+  const classExam = component(classPath, artBook, 1);
+  await expectTeacher(`${classExam}/scores`, 403, "PATCH", { version: 7, changes: scores("55") });
   await expectTeacher(`${component(classPath, artBook, 1)}/publication`, 200, "PATCH", { version: 7, published: true });
+  assert.equal((await readScores(studentCookie, `?studentId=${students[1]!._id}`)).find(({ assessment }) => assessment === "Exam")?.units, 5500);
+  const otherStudentCookie = `student_token=${signAccessToken(String(students[1]!._id), "student", 0)}; csrf_token=test-csrf`;
+  assert.equal((await readScores(otherStudentCookie)).find(({ assessment }) => assessment === "Exam")?.units, 4800);
   await expectTeacher(`${component(mathPath, mathBook, 0)}/scores`, 200, "PATCH", { version: 1, changes: scores("60") });
-  await expectTeacher(`${component(classPath, mathBook, 0)}/publication`, 200, "PATCH", { version: 2, published: true });
+  const mathPublication = `${component(classPath, mathBook, 0)}/publication`;
+  await expectTeacher(mathPublication, 200, "PATCH", { version: 2, published: true });
+  assert.equal((await readScores()).find(({ assessment }) => assessment === "Test 1")?.units, 6000);
+  await expectTeacher(mathPublication, 200, "PATCH", { version: 3, published: false, reason: "Check the recorded marks" });
+  assert.equal((await readScores()).some(({ assessment }) => assessment === "Test 1"), false);
+  await expectTeacher(mathPublication, 200, "PATCH", { version: 4, published: true });
   assert.equal((await request("/api/admin/grading-scale", "PATCH", { version: 0, bands: [{ minimum: "0", label: "E" }, { minimum: "80", label: "A" }] })).status, 200);
   await expectTeacher(`${classPath}/promotions/${enrollmentIds[0]}`, 200, "PATCH", {
     levelId: level._id, armId: arm._id, departmentId: "", decision: "repeat", reason: "Repeat this level",

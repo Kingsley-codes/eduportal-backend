@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { readClassNotices } from "../controllers/class-communication.controller.js";
+import { readStudentScores } from "../controllers/student-scores.controller.js";
 import {
   readStudentAssignments,
   submissionUpload,
@@ -45,6 +46,7 @@ router.get("/fees", studentAuthenticate, listOwnFeeAssessments);
 router.get("/subjects", studentAuthenticate, readStudentSubjects);
 router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
 router.get("/coursework", studentAuthenticate, readStudentAssignments);
+router.get("/scores", studentAuthenticate, readStudentScores);
 router.post(
   "/coursework/:bookId/components/:componentId/submission",
   studentAuthenticate,
