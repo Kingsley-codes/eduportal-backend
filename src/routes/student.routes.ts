@@ -1,4 +1,10 @@
 import { Router } from "express";
+import { readClassNotices } from "../controllers/class-communication.controller.js";
+import {
+  readStudentAssignments,
+  submissionUpload,
+  submitAssignment,
+} from "../controllers/coursework-submissions.controller.js";
 import multer from "multer";
 import {
   registrationLimiter,
@@ -38,6 +44,14 @@ router.post(
 router.get("/fees", studentAuthenticate, listOwnFeeAssessments);
 router.get("/subjects", studentAuthenticate, readStudentSubjects);
 router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
+router.get("/coursework", studentAuthenticate, readStudentAssignments);
+router.post(
+  "/coursework/:bookId/components/:componentId/submission",
+  studentAuthenticate,
+  submissionUpload,
+  submitAssignment,
+);
+router.get("/notices", studentAuthenticate, readClassNotices("student"));
 
 // Lets a signed-in student update their own name or phone number.
 router.patch("/profile/student", studentAuthenticate, updateProfile);

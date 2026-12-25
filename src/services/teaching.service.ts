@@ -65,7 +65,9 @@ export async function teachingContext(
   return {
     scope: { sessionId, termId, armId },
     subjectId,
+    assignment,
     term,
+    finalTerm: academicSession.terms.at(-1)?._id.equals(term._id) === true,
     termIds: academicSession.terms
       .filter(({ start }) => start <= term.start)
       .map(({ _id }) => _id),
@@ -76,9 +78,10 @@ export async function teachingContext(
 }
 
 export type TeachingContext = Awaited<ReturnType<typeof teachingContext>>;
+export type RosterContext = Pick<TeachingContext, "scope" | "termIds" | "subjectId">;
 
 export async function classRoster(
-  context: TeachingContext,
+  context: RosterContext,
   transaction?: ClientSession,
 ) {
   const enrollments = await Enrollment.find({
@@ -113,7 +116,7 @@ export async function classRoster(
 }
 
 export async function teachingRoster(
-  context: TeachingContext,
+  context: RosterContext,
   transaction?: ClientSession,
 ) {
   const roster = await classRoster(context, transaction);

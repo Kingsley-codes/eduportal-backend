@@ -2,6 +2,7 @@ import { MediaCleanup } from "../src/models/platform.model.js";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, mock, test } from "node:test";
 import type { AddressInfo } from "node:net";
+import { crc32 } from "node:zlib";
 import mongoose from "mongoose";
 import bcrypt from "bcrypt";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
@@ -111,6 +112,38 @@ async function request(
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+}
+
+function scoreDocument(parts: Record<string, string>) {
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(parts)) {
+    const file = Buffer.from(name);
+    const data = Buffer.from(text);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt32LE(crc32(data), 14);
+    header.writeUInt32LE(data.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(file.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50);
+    entry.writeUInt16LE(20, 4);
+    header.copy(entry, 6, 4, 30);
+    entry.writeUInt32LE(offset, 42);
+    local.push(header, file, data);
+    central.push(entry, file);
+    offset += header.length + file.length + data.length;
+  }
+  const footer = Buffer.alloc(22);
+  footer.writeUInt32LE(0x06054b50);
+  footer.writeUInt16LE(central.length / 2, 8);
+  footer.writeUInt16LE(central.length / 2, 10);
+  footer.writeUInt32LE(central.reduce((total, chunk) => total + chunk.length, 0), 12);
+  footer.writeUInt32LE(offset, 16);
+  return new Blob([new Uint8Array(Buffer.concat([...local, ...central, footer]))]);
 }
 async function invite(category = "admin") {
   const response = await request("/api/v1/staff", "POST", {
@@ -264,7 +297,7 @@ test("creating fee drafts for multiple levels saves all or none", async () => {
   );
 });
 
-test("teacher workspace scopes rosters, bulk subject changes, family links and attendance", async () => {
+test("teacher workspace scopes rosters, coursework, reports and communication", async (t) => {
   const timezone = "UTC";
   const today = schoolDate(timezone);
   const yesterday = schoolDate(timezone, new Date(Date.now() - 86400000));
@@ -302,6 +335,7 @@ test("teacher workspace scopes rosters, bulk subject changes, family links and a
     pendingChildren: [students[0]!._id],
   });
   const teacherCookie = (id: mongoose.Types.ObjectId) => `teacher_token=${signAccessToken(String(id), "teacher", 0)}; csrf_token=test-csrf`;
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const base = "/api/teacher/assignments";
   const classPath = `${base}/${classDuty!._id}`;
   const subjectPath = `${base}/${subjectDuty!._id}`;
@@ -351,6 +385,123 @@ test("teacher workspace scopes rosters, bulk subject changes, family links and a
   await expectTeacher(`${subjectPath}/attendance`, 409, "PATCH", { ...register, version: 1, reason: "Stale register" });
   assert.equal((await expectTeacher(`${classPath}/attendance?date=${today}`, 200)).summary[0].present, 1);
   assert.equal((await expectTeacher(`${subjectPath}/attendance?date=${today}`, 200)).summary[0].absent, 1);
+
+  const mathDuty = await TeacherAssignment.create({ ...scope, teacherId: teacher._id, subjectId: math!._id, subjectName: math!.name });
+  const mathPath = `${base}/${mathDuty._id}`;
+  await expectTeacher(`${classPath}/subjects`, 200, "POST", { ...change, subjectIds: [music!._id], operation: "remove" });
+  const assessment = { version: 0, components: [
+    { label: "Portfolio", kind: "assignment", marks: "40" }, { label: "Exam", kind: "exam", marks: "60" },
+  ] };
+  await expectTeacher(`${classPath}/assessment`, 403, "PATCH", assessment);
+  await expectTeacher(`${subjectPath}/assessment`, 400, "PATCH", {
+    ...assessment, components: [{ label: "Exam", kind: "exam", marks: "90" }],
+  });
+  await expectTeacher(`${subjectPath}/assessment`, 200, "PATCH", assessment);
+  await expectTeacher(`${mathPath}/assessment`, 200, "PATCH", {
+    version: 0, components: [{ label: "Exam", kind: "exam", marks: "100" }],
+  });
+  const [artBook] = await expectTeacher(`${subjectPath}/coursework`, 200);
+  const [mathBook] = await expectTeacher(`${mathPath}/coursework`, 200);
+  const component = (path: string, book: { _id: string; components: { _id: string }[] }, index: number) =>
+    `${path}/coursework/${book._id}/components/${book.components[index]!._id}`;
+  const portfolio = component(subjectPath, artBook, 0);
+  const exam = component(subjectPath, artBook, 1);
+  await expectTeacher(`${portfolio}/assignment`, 200, "PATCH", { version: 1, instructions: "Submit your artwork", deadline, status: "draft" });
+  assert.deepEqual((await (await request("/api/student/coursework", "GET", undefined, studentCookie)).json()).data, []);
+  await expectTeacher(`${portfolio}/assignment`, 200, "PATCH", { version: 2, instructions: "Submit your artwork", deadline, status: "published" });
+  const [task] = (await (await request("/api/student/coursework", "GET", undefined, studentCookie)).json()).data;
+  assert.equal(task.instructions, "Submit your artwork");
+  assert.equal(task.scores, undefined);
+  const submissionPath = `/api/student/coursework/${task.bookId}/components/${task.componentId}/submission`;
+  assert.equal((await request(submissionPath, "POST", undefined, studentCookie)).status, 400);
+  const { v2: cloudinary } = await import("cloudinary");
+  Object.assign(process.env, {
+    CLOUDINARY_CLOUD_NAME: "synthetic", CLOUDINARY_API_KEY: "synthetic", CLOUDINARY_API_SECRET: "synthetic",
+  });
+  t.mock.method(cloudinary.uploader, "upload_stream", (options, callback) => ({
+    end: () => callback(undefined, { public_id: options.public_id, format: "png" }),
+  }));
+  const work = new FormData();
+  const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=", "base64"));
+  work.set("photos", new Blob([png], { type: "image/png" }), "art.png");
+  const upload = await fetch(origin + submissionPath, {
+    method: "POST", body: work, headers: { cookie: studentCookie, "x-csrf-token": "test-csrf" },
+  });
+  assert.equal(upload.status, 201, await upload.text());
+  assert.equal((await expectTeacher(`${portfolio}/submissions`, 200))[0].imageCount, 1);
+  const photo = await fetch(origin + `${portfolio}/submissions/${enrollmentIds[0]}/photos/0`, {
+    redirect: "manual", headers: { cookie: teacherCookie(teacher._id) },
+  });
+  assert.equal(photo.status, 302);
+  assert.match(photo.headers.get("location") ?? "", /^https:\/\/api\.cloudinary\.com\//);
+  await expectTeacher(`${portfolio}/publication`, 409, "PATCH", { version: 3, published: true });
+  const scores = (marks: string) => enrollmentIds.map((enrollmentId) => ({ enrollmentId, marks }));
+  await expectTeacher(`${portfolio}/scores`, 400, "PATCH", { version: 3, changes: scores("40.01") });
+  const scoreRows = [["Admission Number", "Score"], ...students.map((student) => [student.StudentID!, "0"])];
+  const xlsxRows = scoreRows.map((row, index) => `<row r="${index + 1}">${row.map((value, column) =>
+    `<c r="${column ? "B" : "A"}${index + 1}" t="inlineStr"><is><t>${value}</t></is></c>`).join("")}</row>`).join("");
+  const xlsx = scoreDocument({
+    "xl/workbook.xml": '<workbook><sheets><sheet name="Marks" r:id="rId1"/></sheets></workbook>',
+    "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+    "xl/worksheets/sheet1.xml": `<worksheet><sheetData>${xlsxRows}</sheetData></worksheet>`,
+  });
+  const docxRows = scoreRows.map((row) => `<w:tr>${row.map((value) =>
+    `<w:tc><w:p><w:r><w:t>${value}</w:t></w:r></w:p></w:tc>`).join("")}</w:tr>`).join("");
+  const docx = scoreDocument({ "word/document.xml": `<w:document><w:body><w:tbl>${docxRows}</w:tbl></w:body></w:document>` });
+  async function previewImport(file: Blob, name: string) {
+    const form = new FormData();
+    form.set("file", file, name);
+    const response = await fetch(origin + `${portfolio}/imports/preview`, {
+      method: "POST", headers: { cookie: teacherCookie(teacher._id), "x-csrf-token": "test-csrf" }, body: form,
+    });
+    const json = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(json));
+    assert.ok(json.data.rows.every((row: { error: string }) => !row.error));
+    return json.data;
+  }
+  const preview = await previewImport(xlsx, "marks.xlsx");
+  assert.equal((await previewImport(docx, "marks.docx")).hash, preview.hash);
+  await expectTeacher(`${portfolio}/imports/confirm`, 409, "POST", { version: 3, hash: preview.hash, changes: scores("1") });
+  await expectTeacher(`${portfolio}/imports/confirm`, 200, "POST", { version: 3, hash: preview.hash, changes: scores("0") });
+  await expectTeacher(`${portfolio}/publication`, 200, "PATCH", { version: 4, published: true });
+  await expectTeacher(`${portfolio}/scores`, 400, "PATCH", { version: 5, changes: scores("34") });
+  await expectTeacher(`${portfolio}/scores`, 200, "PATCH", { version: 5, changes: scores("34"), reason: "Corrected grading sheet" });
+  await expectTeacher(`${exam}/scores`, 200, "PATCH", { version: 6, changes: scores("55") });
+  await expectTeacher(`${exam}/publication`, 403, "PATCH", { version: 7, published: true });
+  await expectTeacher(`${component(classPath, artBook, 1)}/publication`, 200, "PATCH", { version: 7, published: true });
+  await expectTeacher(`${component(mathPath, mathBook, 0)}/scores`, 200, "PATCH", { version: 1, changes: scores("60") });
+  await expectTeacher(`${component(classPath, mathBook, 0)}/publication`, 200, "PATCH", { version: 2, published: true });
+  assert.equal((await request("/api/admin/grading-scale", "PATCH", { version: 0, bands: [{ minimum: "0", label: "E" }, { minimum: "80", label: "A" }] })).status, 200);
+  await expectTeacher(`${classPath}/promotions/${enrollmentIds[0]}`, 200, "PATCH", {
+    levelId: level._id, armId: arm._id, departmentId: "", decision: "repeat", reason: "Repeat this level",
+  });
+  const reportPath = `${classPath}/reports/${enrollmentIds[0]}`;
+  await expectTeacher(reportPath, 200, "PATCH", { version: 0, comment: "Good participation", submit: true });
+  const [report] = await expectTeacher(`${classPath}/reports`, 200);
+  assert.equal(report.snapshot.subjects.length, 2);
+  const reviewPath = `/api/admin/reports/${report._id}`;
+  assert.equal((await request(reviewPath, "PATCH", { version: 1, decision: "return", reason: "Expand the comment" })).status, 200);
+  await expectTeacher(reportPath, 200, "PATCH", { version: 2, comment: "Good participation in practical sessions", submit: true });
+  assert.equal((await request(reviewPath, "PATCH", { version: 3, decision: "approve" })).status, 200);
+  assert.equal((await request(reviewPath, "PATCH", { version: 4, decision: "publish" })).status, 200);
+  await expectTeacher(`${portfolio}/scores`, 409, "PATCH", { version: 8, changes: scores("35"), reason: "Would change a published report" });
+
+  await expectTeacher(`${subjectPath}/notes`, 201, "POST", { studentId: students[0]!._id, body: "Bring the art portfolio." });
+  assert.equal((await expectTeacher(`${classPath}/notes`, 200))[0].body, "Bring the art portfolio.");
+  assert.equal((await expectTeacher(`${classPath}/students/${students[0]!._id}`, 200)).name, "A Student");
+  const parentCookie = `parent_token=${signAccessToken(String(parent._id), "parent", 0)}; csrf_token=test-csrf`;
+  const thread = `${classPath}/messages/${students[0]!._id}/${parent._id}`;
+  await expectTeacher(thread, 201, "POST", { body: "Please check the coursework notice." });
+  const familyThread = `/api/parent/messages/${students[0]!._id}`;
+  assert.equal((await (await request(familyThread, "GET", undefined, parentCookie)).json()).data.length, 1);
+  assert.equal((await request(familyThread, "POST", { body: "Thank you" }, parentCookie)).status, 201);
+  assert.equal((await expectTeacher(thread, 200)).length, 2);
+  await expectTeacher(`${classPath}/notices`, 201, "POST", { title: "Class notice", body: "Bring your books.", audience: "both" });
+  assert.equal((await (await request("/api/student/notices", "GET", undefined, studentCookie)).json()).data.length, 1);
+  assert.equal((await (await request("/api/parent/notices", "GET", undefined, parentCookie)).json()).data.length, 1);
+  await Parent.updateOne({ _id: parent._id }, { $pull: { children: students[0]!._id } });
+  assert.equal((await request(familyThread, "GET", undefined, parentCookie)).status, 404);
+
   await expectTeacher(`${classPath}/subjects`, 200, "POST", { ...change, operation: "remove" });
   assert.equal((await expectTeacher(subjectPath, 200)).roster.length, 0);
   assert.equal((await expectTeacher(`${subjectPath}/attendance?date=${today}`, 200)).entries.length, 2);

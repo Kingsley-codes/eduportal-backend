@@ -1,0 +1,417 @@
+import type { RequestHandler } from "express";
+import mongoose, { type ClientSession, type Types } from "mongoose";
+import { check, fields, text } from "../helpers/platform.js";
+import { Enrollment, TeacherAssignment } from "../models/academics.model.js";
+import {
+  ClassMessage,
+  ClassNotice,
+  TeacherNote,
+} from "../models/class-communication.model.js";
+import Parent from "../models/parent.model.js";
+import { School } from "../models/platform.model.js";
+import Student from "../models/student.model.js";
+import Teacher from "../models/teacher.model.js";
+import {
+  resolveTerm,
+  writeAcademicContext,
+} from "../services/academics.service.js";
+import { recordId } from "../services/family.service.js";
+import {
+  classRoster,
+  teacherAudit,
+  teachingContext,
+  teachingRoster,
+} from "../services/teaching.service.js";
+
+export const readTeacherNotes: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req);
+  const roster = await teachingRoster(context);
+  const notes = await TeacherNote.find({
+    ...context.scope,
+    studentId: { $in: roster.map(({ studentId }) => studentId) },
+    ...(context.subjectId
+      ? { subjectId: context.subjectId, teacherId: req.teacher }
+      : {}),
+  })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
+  res.json({ status: "success", data: notes });
+};
+
+export const createTeacherNote: RequestHandler = async (req, res) => {
+  fields(req.body, ["studentId", "body"]);
+  const studentId = recordId(req.body.studentId);
+  const body = text(req.body.body, "Note", 2000);
+  await mongoose.connection.transaction(async (session) => {
+    const context = await teachingContext(req, session);
+    check(context.subjectId, "Choose a subject teaching assignment", 403);
+    const roster = await teachingRoster(context, session);
+    check(
+      roster.some((item) => item.studentId.equals(studentId)),
+      "Student unavailable in this subject",
+      404,
+    );
+    const [note] = await TeacherNote.create(
+      [
+        {
+          ...context.scope,
+          studentId,
+          subjectId: context.subjectId,
+          teacherId: req.teacher!,
+          teacherName: context.assignment.teacherName,
+          subjectName: context.assignment.subjectName ?? "Subject",
+          body,
+        },
+      ],
+      { session },
+    );
+    await teacherAudit(
+      session,
+      req.teacher!,
+      "student note sent",
+      "student note",
+      note!._id,
+      { studentId },
+    );
+  });
+  res.status(201).json({ status: "success" });
+};
+
+export const openScopedStudent: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req, undefined, true);
+  const id = recordId(req.params.studentId);
+  const student = (await teachingRoster(context)).find(({ studentId }) =>
+    studentId.equals(id),
+  );
+  check(student, "Student unavailable in this class", 404);
+  const enrollment = await Enrollment.findById(student.enrollmentId)
+    .select("departmentName className")
+    .lean();
+  res.json({
+    status: "success",
+    data: {
+      name: student.name,
+      admissionNumber: student.admissionNumber,
+      className: enrollment?.className,
+      department: enrollment?.departmentName,
+    },
+  });
+};
+
+export const listClassContacts: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req, undefined, true);
+  const roster = await classRoster(context);
+  const parents = await Parent.find({
+    status: "active",
+    children: { $in: roster.map(({ studentId }) => studentId) },
+  })
+    .select("firstName lastName children")
+    .lean();
+  res.json({
+    status: "success",
+    data: parents.flatMap((parent) =>
+      roster
+        .filter(({ studentId }) =>
+          parent.children.some((id) => id.equals(studentId)),
+        )
+        .map((student) => ({
+          parentId: parent._id,
+          studentId: student.studentId,
+          student: student.name,
+          name: `${parent.firstName} ${parent.lastName}`,
+        })),
+    ),
+  });
+};
+
+async function teacherThread(
+  req: Parameters<RequestHandler>[0],
+  session?: ClientSession,
+) {
+  const context = await teachingContext(req, session, true);
+  const studentId = recordId(req.params.studentId);
+  const parentId = recordId(req.params.parentId);
+  const roster = await classRoster(context, session);
+  check(
+    roster.some((item) => item.studentId.equals(studentId)) &&
+      (await Parent.exists({
+        _id: parentId,
+        status: "active",
+        children: studentId,
+      }).session(session ?? null)),
+    "Conversation unavailable",
+    404,
+  );
+  return {
+    ...context.scope,
+    assignmentId: context.assignment._id,
+    studentId,
+    parentId,
+  };
+}
+
+async function parentChildren(
+  parentId: Types.ObjectId,
+  session?: ClientSession,
+) {
+  const parent = await Parent.findOne({ _id: parentId, status: "active" })
+    .select("children")
+    .session(session ?? null)
+    .lean();
+  check(parent, "Parent account unavailable", 403);
+  const students = await Student.find({
+    _id: { $in: parent.children },
+    status: { $in: ["active", "suspended"] },
+  })
+    .select("firstName lastName")
+    .session(session ?? null)
+    .lean();
+  return students;
+}
+
+async function parentContacts(
+  parentId: Types.ObjectId,
+  session?: ClientSession,
+) {
+  const school = session
+    ? await writeAcademicContext(session)
+    : await School.findById("school").lean();
+  if (!school?.activeSessionId || !school.activeTermId) return [];
+  const { activeSessionId: sessionId, activeTermId: termId } = school;
+  const { academicSession, term } = await resolveTerm(
+    sessionId,
+    termId,
+    session,
+  );
+  const eligibleTerms = academicSession.terms
+    .filter(({ start }) => start <= term.start)
+    .map(({ _id }) => _id);
+  const students = await parentChildren(parentId, session);
+  const enrollments = await Enrollment.find({
+    sessionId,
+    termId: { $in: eligibleTerms },
+    studentId: { $in: students.map(({ _id }) => _id) },
+  })
+    .session(session ?? null)
+    .lean();
+  const assignments = await TeacherAssignment.find({
+    sessionId,
+    termId,
+    current: true,
+    subjectId: null,
+    armId: { $in: enrollments.flatMap(({ armId }) => (armId ? [armId] : [])) },
+  })
+    .session(session ?? null)
+    .lean();
+  const active = await Teacher.find({
+    _id: { $in: assignments.map(({ teacherId }) => teacherId) },
+    status: "active",
+  })
+    .select("_id")
+    .session(session ?? null)
+    .lean();
+  return enrollments.flatMap(({ armId, studentId }) => {
+    const teacher = assignments.find(
+      (item) =>
+        item.armId.equals(armId) &&
+        active.some(({ _id }) => _id.equals(item.teacherId)),
+    );
+    const student = students.find(({ _id }) => _id.equals(studentId))!;
+    return teacher
+      ? [
+          {
+            sessionId,
+            termId,
+            armId: teacher.armId,
+            studentId,
+            parentId,
+            assignmentId: teacher._id,
+            name: teacher.teacherName,
+            student: `${student.firstName} ${student.lastName}`,
+          },
+        ]
+      : [];
+  });
+}
+
+async function parentThread(
+  req: Parameters<RequestHandler>[0],
+  session?: ClientSession,
+) {
+  const student = recordId(req.params.studentId);
+  const contact = (await parentContacts(req.parent!, session)).find(
+    ({ studentId }) => studentId.equals(student),
+  );
+  check(contact, "Conversation unavailable", 404);
+  const { sessionId, termId, armId, assignmentId, studentId, parentId } =
+    contact;
+  return { sessionId, termId, armId, assignmentId, studentId, parentId };
+}
+
+export const listParentContacts: RequestHandler = async (req, res) => {
+  const data = await parentContacts(req.parent!);
+  res.json({
+    status: "success",
+    data: data.map(({ studentId, name, student }) => ({
+      studentId,
+      name,
+      student,
+    })),
+  });
+};
+
+export function classConversation(
+  side: "teacher" | "parent",
+  write = false,
+): RequestHandler {
+  const thread = side === "teacher" ? teacherThread : parentThread;
+  return async (req, res) => {
+    if (write) {
+      fields(req.body, ["body"]);
+      const body = text(req.body.body, "Message", 2000);
+      await mongoose.connection.transaction(async (session) => {
+        const scope = await thread(req, session);
+        const [message] = await ClassMessage.create(
+          [{ ...scope, sender: side, body }],
+          { session },
+        );
+        if (side === "teacher")
+          await teacherAudit(
+            session,
+            req.teacher!,
+            "class message sent",
+            "class message",
+            message!._id,
+            { studentId: scope.studentId, parentId: scope.parentId },
+          );
+      });
+      res.status(201).json({ status: "success" });
+      return;
+    }
+    const scope = await thread(req);
+    const items = await ClassMessage.find(scope)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(100)
+      .select("sender body createdAt")
+      .lean();
+    res.json({ status: "success", data: items.reverse() });
+  };
+}
+
+export const createClassNotice: RequestHandler = async (req, res) => {
+  fields(req.body, ["title", "body", "audience"]);
+  const title = text(req.body.title, "Title", 100);
+  const body = text(req.body.body, "Notification", 2000);
+  const audience: unknown = req.body.audience;
+  check(
+    audience === "students" || audience === "parents" || audience === "both",
+    "Choose who receives the notification",
+  );
+  await mongoose.connection.transaction(async (session) => {
+    const context = await teachingContext(req, session, true);
+    const studentIds = (await classRoster(context, session)).map(
+      ({ studentId }) => studentId,
+    );
+    const parentIds =
+      audience === "students"
+        ? []
+        : await Parent.find({
+            status: "active",
+            children: { $in: studentIds },
+          })
+            .select("_id")
+            .session(session)
+            .lean();
+    check(
+      studentIds.length && (audience !== "parents" || parentIds.length),
+      "No eligible recipients in this class",
+      409,
+    );
+    const [notice] = await ClassNotice.create(
+      [
+        {
+          ...context.scope,
+          teacherId: req.teacher!,
+          className: context.assignment.className,
+          title,
+          body,
+          audience,
+          studentIds,
+          parentIds: parentIds.map(({ _id }) => _id),
+        },
+      ],
+      { session },
+    );
+    await teacherAudit(
+      session,
+      req.teacher!,
+      "class notification sent",
+      "class notification",
+      notice!._id,
+      {
+        audience,
+        studentCount: studentIds.length,
+        parentCount: parentIds.length,
+      },
+    );
+  });
+  res.status(201).json({ status: "success" });
+};
+
+export function readClassNotices(
+  side: "teacher" | "student" | "parent",
+): RequestHandler {
+  return async (req, res) => {
+    if (side === "teacher") {
+      const { scope } = await teachingContext(req, undefined, true);
+      const data = await ClassNotice.find(scope)
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .select("className title body audience createdAt")
+        .lean();
+      res.json({ status: "success", data });
+      return;
+    }
+    const school = await School.findById("school").lean();
+    if (!school?.activeSessionId || !school.activeTermId) {
+      res.json({ status: "success", data: [] });
+      return;
+    }
+    const studentIds =
+      side === "student"
+        ? [req.student!]
+        : (await parentChildren(req.parent!)).map(({ _id }) => _id);
+    const enrollments = await Enrollment.find({
+      sessionId: school.activeSessionId,
+      studentId: { $in: studentIds },
+    }).lean();
+    const notices = await ClassNotice.find({
+      sessionId: school.activeSessionId,
+      termId: school.activeTermId,
+      studentIds: { $in: studentIds },
+      ...(side === "parent"
+        ? { audience: { $in: ["parents", "both"] }, parentIds: req.parent! }
+        : { audience: { $in: ["students", "both"] } }),
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    const data = notices
+      .filter(({ armId, studentIds: recipients }) =>
+        enrollments.some(
+          (item) =>
+            armId.equals(item.armId) &&
+            recipients.some((id) => id.equals(item.studentId)),
+        ),
+      )
+      .map(({ _id, className, title, body, createdAt }) => ({
+        _id,
+        className,
+        title,
+        body,
+        createdAt,
+      }));
+    res.json({ status: "success", data });
+  };
+}

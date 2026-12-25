@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { readGradingScale, saveGradingScale } from "../controllers/coursework.controller.js";
+import { listReviewReports, reviewTermReport } from "../controllers/term-reports.controller.js";
 import {
   adminAuthenticate,
   requireRole,
@@ -45,6 +47,10 @@ const finance = requireRole(["superadmin", "finance"]);
 
 router.get("/settings", adminAuthenticate, superOnly, getSettings);
 router.patch("/settings", adminAuthenticate, superOnly, saveSettings);
+router.get("/grading-scale", adminAuthenticate, records, readGradingScale);
+router.patch("/grading-scale", adminAuthenticate, records, saveGradingScale);
+router.get("/reports", adminAuthenticate, records, listReviewReports);
+router.patch("/reports/:id", adminAuthenticate, records, reviewTermReport);
 
 router.get(
   "/academics",

@@ -8,6 +8,39 @@ import {
 import { loginLimiter } from "../middleware/rateLimit.js";
 import { photoUpload } from "../middleware/uploadMiddleware.js";
 import {
+  configureAssessment,
+  publishScores,
+  readCoursework,
+  readScorePublication,
+  saveCourseworkAssignment,
+  saveCourseworkScores,
+} from "../controllers/coursework.controller.js";
+import {
+  confirmScoreImport,
+  importUpload,
+  previewScoreImport,
+} from "../controllers/score-import.controller.js";
+import {
+  openSubmissionPhoto,
+  readSubmissions,
+} from "../controllers/coursework-submissions.controller.js";
+import {
+  previewTeacherReport,
+  readPromotionOptions,
+  readTeacherReports,
+  saveTeacherPromotion,
+  saveTeacherReport,
+} from "../controllers/term-reports.controller.js";
+import {
+  classConversation,
+  createClassNotice,
+  createTeacherNote,
+  listClassContacts,
+  openScopedStudent,
+  readClassNotices,
+  readTeacherNotes,
+} from "../controllers/class-communication.controller.js";
+import {
   approveClassLink,
   changeStudentSubjects,
   listClassLinks,
@@ -36,6 +69,41 @@ router.post("/assignments/:assignmentId/relationships", approveClassLink);
 router.get("/assignments/:assignmentId/attendance", readAttendance);
 router.patch("/assignments/:assignmentId/attendance", saveAttendance);
 router.patch("/assignments/:assignmentId/meetings", saveSubjectMeetings);
+
+const activities = "/assignments/:assignmentId";
+const component = `${activities}/coursework/:bookId/components/:componentId`;
+router.get(`${activities}/coursework`, readCoursework);
+router.patch(`${activities}/assessment`, configureAssessment);
+router.patch(`${component}/assignment`, saveCourseworkAssignment);
+router.patch(`${component}/scores`, saveCourseworkScores);
+router.patch(`${component}/publication`, publishScores);
+router.get(`${component}/publication`, readScorePublication);
+router.post(`${component}/imports/preview`, importUpload, previewScoreImport);
+router.post(`${component}/imports/confirm`, confirmScoreImport);
+router.get(`${component}/submissions`, readSubmissions);
+router.get(
+  `${component}/submissions/:enrollmentId/photos/:index`,
+  openSubmissionPhoto,
+);
+router.get(`${activities}/reports`, readTeacherReports);
+router.get(`${activities}/reports/:enrollmentId/preview`, previewTeacherReport);
+router.patch(`${activities}/reports/:enrollmentId`, saveTeacherReport);
+router.get(`${activities}/promotions`, readPromotionOptions);
+router.patch(`${activities}/promotions/:enrollmentId`, saveTeacherPromotion);
+router.get(`${activities}/notes`, readTeacherNotes);
+router.post(`${activities}/notes`, createTeacherNote);
+router.get(`${activities}/students/:studentId`, openScopedStudent);
+router.get(`${activities}/contacts`, listClassContacts);
+router.get(
+  `${activities}/messages/:studentId/:parentId`,
+  classConversation("teacher"),
+);
+router.post(
+  `${activities}/messages/:studentId/:parentId`,
+  classConversation("teacher", true),
+);
+router.get(`${activities}/notices`, readClassNotices("teacher"));
+router.post(`${activities}/notices`, createClassNotice);
 
 // Lets invited teachers use their invitation token to upload a private profile photo during setup.
 router.post("/account/photo", loginLimiter, photoUpload, saveSetupPhoto);

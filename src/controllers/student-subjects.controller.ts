@@ -13,7 +13,7 @@ import {
 } from "../services/academics.service.js";
 import { idList } from "../services/teaching.service.js";
 
-async function studentOffering(
+export async function studentOffering(
   studentId: Types.ObjectId,
   session?: ClientSession,
 ) {
@@ -56,6 +56,7 @@ async function studentOffering(
     offerings,
     selected,
     selector,
+    today,
     canEdit: today >= term.start && today <= offerings.deadline,
   };
 }

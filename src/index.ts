@@ -15,6 +15,8 @@ import {
   TeacherAssignment,
 } from "./models/academics.model.js";
 import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
+import { CourseworkScore, CourseworkSubmission, GradingScale, Scorebook, TermReport } from "./models/coursework.model.js";
+import { ClassMessage, ClassNotice, TeacherNote } from "./models/class-communication.model.js";
 import {
   AttendanceRegister,
   ClassOfferings,
@@ -52,6 +54,14 @@ try {
       ClassOfferings,
       SubjectMeetings,
       SubjectSelection,
+      CourseworkScore,
+      CourseworkSubmission,
+      GradingScale,
+      Scorebook,
+      TermReport,
+      ClassMessage,
+      ClassNotice,
+      TeacherNote,
     ].map((model) => model.init()),
   );
   await migrateStudents();
