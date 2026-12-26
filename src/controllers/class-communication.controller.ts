@@ -1,4 +1,5 @@
 import type { RequestHandler } from "express";
+import { v2 as cloudinary } from "cloudinary";
 import mongoose, { type ClientSession, type Types } from "mongoose";
 import { check, fields, text } from "../helpers/platform.js";
 import { Enrollment, TeacherAssignment } from "../models/academics.model.js";
@@ -11,6 +12,11 @@ import Parent from "../models/parent.model.js";
 import { School } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
 import Teacher from "../models/teacher.model.js";
+import { AttendanceRegister } from "../models/teaching.model.js";
+import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
+import { CourseworkScore, CourseworkSubmission, Scorebook } from "../models/coursework.model.js";
+import { netPaidForAssessment } from "../services/fee-assessments.service.js";
+import { configurePrivateMedia } from "../services/media.service.js";
 import {
   resolveTerm,
   writeAcademicContext,
@@ -81,21 +87,58 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
 export const openScopedStudent: RequestHandler = async (req, res) => {
   const context = await teachingContext(req);
   const id = recordId(req.params.studentId);
-  const student = (await teachingRoster(context)).find(({ studentId }) =>
+  const roster = await teachingRoster(context);
+  const rosterStudent = roster.find(({ studentId }) =>
     studentId.equals(id),
   );
-  check(student, "Student unavailable in this class", 404);
-  const enrollment = await Enrollment.findById(student.enrollmentId)
-    .select("departmentName className")
-    .lean();
+  check(rosterStudent, "Student unavailable in this class", 404);
+  const [student, enrollment, attendance, assessment, family] = await Promise.all([
+    Student.findById(id).select("firstName lastName email StudentID studentID profilePhoto contact secondContact").lean(),
+    Enrollment.findById(rosterStudent.enrollmentId).select("departmentName className").lean(),
+    AttendanceRegister.find({ ...context.scope, subjectId: context.subjectId ?? null, "entries.studentId": id }).select("date entries").lean(),
+    FeeAssessment.findOne({ studentId: id, sessionId: context.scope.sessionId, termId: context.scope.termId, status: "configured" }).lean(),
+    Parent.find({ status: "active", children: id }).select("firstName lastName email phone").lean(),
+  ]);
+  const ledger = assessment ? await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).select("kind amountKobo status").lean() : [];
+  const feePaidKobo = assessment ? netPaidForAssessment(assessment.totalKobo, ledger) : 0;
+  const subjectBooks = context.subjectId ? await Scorebook.find({ ...context.scope, subjectId: context.subjectId }).select("_id components").lean() : [];
+  const bookIds = subjectBooks.map(({ _id }) => _id);
+  const [submissions, scores] = bookIds.length ? await Promise.all([
+    CourseworkSubmission.countDocuments({ studentId: id, bookId: { $in: bookIds } }),
+    CourseworkScore.countDocuments({ enrollmentId: rosterStudent.enrollmentId, bookId: { $in: bookIds } }),
+  ]) : [0, 0];
+  const classTeacher = context.subjectId ? await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId teacherName").lean() : null;
+  const classTeacherAccount = classTeacher ? await Teacher.findById(classTeacher.teacherId).select("email").lean() : null;
+  const attendanceCount = attendance.reduce((result, register) => {
+    const entry = register.entries.find((item) => item.studentId.equals(id));
+    return { total: result.total + (entry ? 1 : 0), present: result.present + (entry?.present ? 1 : 0) };
+  }, { total: 0, present: 0 });
+  const familyContacts = family.map((parent) => ({ parentId: String(parent._id), name: `${parent.firstName} ${parent.lastName}`, email: parent.email, phone: parent.phone }));
+  let photoUrl: string | undefined;
+  if (student?.profilePhoto?.publicId) {
+    configurePrivateMedia();
+    photoUrl = cloudinary.utils.private_download_url(
+      student.profilePhoto.publicId,
+      student.profilePhoto.format ?? "jpg",
+      { type: "authenticated", resource_type: "image", expires_at: Math.floor(Date.now() / 1000) + 60 },
+    );
+  }
+  res.setHeader("Cache-Control", "private, no-store");
   res.json({
     status: "success",
     data: {
-      name: student.name,
-        email: student.email,
-      admissionNumber: student.admissionNumber,
+      studentId: String(id),
+      name: student ? `${student.firstName} ${student.lastName}` : rosterStudent.name,
+      email: student?.email ?? rosterStudent.email,
+      admissionNumber: student?.StudentID ?? student?.studentID ?? rosterStudent.admissionNumber,
       className: enrollment?.className,
       department: enrollment?.departmentName,
+      photoUrl,
+      attendance: attendanceCount,
+      fee: assessment ? { paidKobo: feePaidKobo, totalKobo: assessment.totalKobo, status: feePaidKobo >= assessment.totalKobo ? "paid" : feePaidKobo > 0 ? "partial" : "unpaid" } : null,
+      family: familyContacts,
+      work: context.subjectId ? { submitted: submissions, scored: scores } : undefined,
+      classTeacher: classTeacher ? { id: String(classTeacher.teacherId), name: classTeacher.teacherName, email: classTeacherAccount?.email } : undefined,
     },
   });
 };

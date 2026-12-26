@@ -188,8 +188,9 @@ export const saveTeacherReport: RequestHandler = async (req, res) => {
 
 export const listReviewReports: RequestHandler = async (req, res) => {
   const page = Number(req.query.page ?? 1);
+  const pageSize = Number(req.query.pageSize ?? 20);
   check(
-    Number.isSafeInteger(page) && page > 0 && page <= 10000,
+    Number.isSafeInteger(page) && page > 0 && page <= 10000 && [10, 20, 50, 100].includes(pageSize),
     "Invalid page",
   );
   const filter = {
@@ -198,12 +199,12 @@ export const listReviewReports: RequestHandler = async (req, res) => {
   const [items, total] = await Promise.all([
     TermReport.find(filter)
       .sort({ updatedAt: -1, _id: -1 })
-      .skip((page - 1) * 25)
-      .limit(25)
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
       .lean(),
     TermReport.countDocuments(filter),
   ]);
-  res.json({ status: "success", data: { items, total, page, pageSize: 25 } });
+  res.json({ status: "success", data: { items, total, page, pageSize } });
 };
 
 export const reviewTermReport: RequestHandler = async (req, res) => {
