@@ -79,7 +79,7 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
 };
 
 export const openScopedStudent: RequestHandler = async (req, res) => {
-  const context = await teachingContext(req, undefined, true);
+  const context = await teachingContext(req);
   const id = recordId(req.params.studentId);
   const student = (await teachingRoster(context)).find(({ studentId }) =>
     studentId.equals(id),
@@ -92,6 +92,7 @@ export const openScopedStudent: RequestHandler = async (req, res) => {
     status: "success",
     data: {
       name: student.name,
+        email: student.email,
       admissionNumber: student.admissionNumber,
       className: enrollment?.className,
       department: enrollment?.departmentName,

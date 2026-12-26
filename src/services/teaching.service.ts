@@ -95,7 +95,7 @@ export async function classRoster(
     _id: { $in: enrollments.map(({ studentId }) => studentId) },
     status: { $in: ["active", "suspended"] },
   })
-    .select("firstName lastName StudentID studentID")
+    .select("firstName lastName email StudentID studentID")
     .sort({ lastName: 1, firstName: 1, _id: 1 })
     .session(transaction ?? null)
     .lean();
@@ -108,6 +108,7 @@ export async function classRoster(
       enrollmentId: enrollment._id,
       studentId: student._id,
       name: `${student.firstName} ${student.lastName}`,
+      email: student.email,
       admissionNumber: student.StudentID ?? student.studentID ?? "",
       departmentId: enrollment.departmentId,
       joinedAt: enrollment.createdAt,

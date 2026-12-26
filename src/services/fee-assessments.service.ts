@@ -1,25 +1,43 @@
 import type { ClientSession, Types } from "mongoose";
-import { Enrollment } from "../models/academics.model.js";
+import { ClassArm, ClassLevel, Department, Enrollment } from "../models/academics.model.js";
 import { FeeAssessment, FeeLedgerEntry, FeeStructure } from "../models/fees.model.js";
 import Student from "../models/student.model.js";
 import { resolveTerm } from "./academics.service.js";
 
 export async function feeAssessmentsForStudents(
   studentIds: readonly (Types.ObjectId | string)[],
+  options: { sessionId?: Types.ObjectId; termId?: Types.ObjectId; page?: number; pageSize?: number } = {},
 ) {
+  const page = options.page ?? 1;
+  const pageSize = options.pageSize ?? 100000;
   const students = await Student.find({
     _id: { $in: studentIds },
     status: { $in: ["active", "suspended"] },
   })
     .select("firstName lastName StudentID studentID")
     .lean();
-  const items = await FeeAssessment.find({
+  const studentById = new Map(students.map((student) => [String(student._id), student]));
+  const filter = {
     studentId: { $in: students.map((student) => student._id) },
-  })
-    .select("studentId sessionName termName className items totalKobo status")
+    ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    ...(options.termId ? { termId: options.termId } : {}),
+  };
+  const [items, total] = await Promise.all([FeeAssessment.find(filter)
     .sort({ createdAt: -1, _id: -1 })
-    .lean();
+    .skip((page - 1) * pageSize)
+    .limit(pageSize)
+    .lean(), FeeAssessment.countDocuments(filter)]);
   const ledger = await FeeLedgerEntry.find({ assessmentId: { $in: items.map(({ _id }) => _id) } }).lean();
+  const enrollments = await Enrollment.find({ _id: { $in: items.map(({ enrollmentId }) => enrollmentId) } }).lean();
+  const [levels, arms, departments] = await Promise.all([
+    ClassLevel.find({ _id: { $in: enrollments.map(({ levelId }) => levelId) } }).select("name").lean(),
+    ClassArm.find({ _id: { $in: enrollments.map(({ armId }) => armId) } }).select("name").lean(),
+    Department.find({ _id: { $in: enrollments.map(({ departmentId }) => departmentId).filter(Boolean) } }).select("name").lean(),
+  ]);
+  const byEnrollment = new Map(enrollments.map((item) => [String(item._id), item]));
+  const levelById = new Map(levels.map((item) => [String(item._id), item.name]));
+  const armById = new Map(arms.map((item) => [String(item._id), item.name]));
+  const departmentById = new Map(departments.map((item) => [String(item._id), item.name]));
   const payments = new Map<string, typeof ledger>();
   for (const entry of ledger) {
     const key = String(entry.assessmentId);
@@ -29,9 +47,15 @@ export async function feeAssessmentsForStudents(
     items: items.map((item) => {
       const entries = payments.get(String(item._id)) ?? [];
       const paidKobo = netPaidForAssessment(item.totalKobo, entries);
-      return { ...item, paidKobo, balanceKobo: Math.max(0, item.totalKobo - paidKobo), paymentStatus: item.status !== "configured" ? "not_configured" : paidKobo >= item.totalKobo ? "paid" : paidKobo > 0 ? "partial" : "unpaid" };
+      const enrollment = byEnrollment.get(String(item.enrollmentId));
+      const classLevelName = enrollment ? levelById.get(String(enrollment.levelId)) ?? item.className : item.className;
+      const details = enrollment ? [enrollment.armId && armById.get(String(enrollment.armId)), enrollment.departmentId && departmentById.get(String(enrollment.departmentId))].filter(Boolean) : [];
+      return { ...item, student: studentById.get(String(item.studentId)), classLevelName, classDetailName: details.join(" · "), paidKobo, balanceKobo: Math.max(0, item.totalKobo - paidKobo), paymentStatus: item.status !== "configured" ? "not_configured" : paidKobo >= item.totalKobo ? "paid" : paidKobo > 0 ? "partial" : "unpaid" };
     }),
     students,
+    total,
+    page,
+    pageSize,
   };
 }
 

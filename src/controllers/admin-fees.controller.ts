@@ -5,6 +5,7 @@ import {
   ClassArm,
   ClassLevel,
   Department,
+  Enrollment,
 } from "../models/academics.model.js";
 import { FeeAssessment, FeeLedgerEntry, FeeStructure } from "../models/fees.model.js";
 import Student from "../models/student.model.js";
@@ -441,10 +442,14 @@ export function changeFeeStatus(
 
 export const listFeeAssessments: RequestHandler = async (req, res) => {
   const page = Number(req.query.page ?? 1);
+  const pageSize = Number(req.query.pageSize ?? 20);
   check(
-    Number.isSafeInteger(page) && page > 0 && page <= 100000,
-    "Invalid page",
+    Number.isSafeInteger(page) && page > 0 && page <= 100000 &&
+      [10, 20, 50, 100].includes(pageSize),
+    "Invalid pagination settings",
   );
+  const className = typeof req.query.className === "string" ? req.query.className : "";
+  check(className.length <= 100, "Invalid class filter");
   const filter = {
     ...(req.query.sessionId
       ? { sessionId: recordId(req.query.sessionId) }
@@ -453,14 +458,19 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
     ...(req.query.studentId
       ? { studentId: recordId(req.query.studentId) }
       : {}),
+    ...(className ? { className } : {}),
   };
-  const [items, total] = await Promise.all([
+  const [items, total, classes] = await Promise.all([
     FeeAssessment.find(filter)
       .sort({ createdAt: -1, _id: -1 })
-      .skip((page - 1) * 25)
-      .limit(25)
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
       .lean(),
     FeeAssessment.countDocuments(filter),
+    FeeAssessment.distinct("className", {
+      ...(req.query.sessionId ? { sessionId: recordId(req.query.sessionId) } : {}),
+      ...(req.query.termId ? { termId: recordId(req.query.termId) } : {}),
+    }),
   ]);
   const students = await Student.find({
     _id: { $in: items.map((item) => item.studentId) },
@@ -468,6 +478,16 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
     .select("firstName lastName email StudentID studentID")
     .lean();
   const byStudent = new Map(students.map((item) => [String(item._id), item]));
+  const enrollments = await Enrollment.find({ _id: { $in: items.map(({ enrollmentId }) => enrollmentId) } }).lean();
+  const [levels, arms, departments] = await Promise.all([
+    ClassLevel.find({ _id: { $in: enrollments.map(({ levelId }) => levelId) } }).select("name").lean(),
+    ClassArm.find({ _id: { $in: enrollments.map(({ armId }) => armId) } }).select("name").lean(),
+    Department.find({ _id: { $in: enrollments.map(({ departmentId }) => departmentId).filter(Boolean) } }).select("name").lean(),
+  ]);
+  const enrollmentById = new Map(enrollments.map((item) => [String(item._id), item]));
+  const levelNames = new Map(levels.map((item) => [String(item._id), item.name]));
+  const armNames = new Map(arms.map((item) => [String(item._id), item.name]));
+  const departmentNames = new Map(departments.map((item) => [String(item._id), item.name]));
   const ledger = await FeeLedgerEntry.find({ assessmentId: { $in: items.map(({ _id }) => _id) } }).lean();
   const byAssessment = new Map<string, typeof ledger>();
   for (const item of ledger) {
@@ -479,6 +499,11 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
     data: {
       items: items.map((item) => ({
         ...item,
+        classLevelName: levelNames.get(String(enrollmentById.get(String(item.enrollmentId))?.levelId)) ?? item.className,
+        classDetailName: [
+          enrollmentById.get(String(item.enrollmentId))?.armId && armNames.get(String(enrollmentById.get(String(item.enrollmentId))?.armId)),
+          enrollmentById.get(String(item.enrollmentId))?.departmentId && departmentNames.get(String(enrollmentById.get(String(item.enrollmentId))?.departmentId)),
+        ].filter(Boolean).join(" · "),
         paidKobo: Math.max(0, (byAssessment.get(String(item._id)) ?? []).reduce((sum, entry) => sum + (entry.status !== "successful" ? 0 : ["refund", "reversal"].includes(entry.kind) ? -entry.amountKobo : entry.amountKobo), 0)),
         balanceKobo: Math.max(0, item.totalKobo - Math.max(0, (byAssessment.get(String(item._id)) ?? []).reduce((sum, entry) => sum + (entry.status !== "successful" ? 0 : ["refund", "reversal"].includes(entry.kind) ? -entry.amountKobo : entry.amountKobo), 0))),
         payments: byAssessment.get(String(item._id)) ?? [],
@@ -486,7 +511,35 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
       })),
       total,
       page,
-      pageSize: 25,
+      pageSize,
+      classes: classes
+        .filter((value): value is string => typeof value === "string")
+        .sort((a, b) => a.localeCompare(b)),
     },
+  });
+};
+
+export const searchFeeStudents: RequestHandler = async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  check(query.length >= 1 && query.length <= 40, "Enter a student ID");
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const items = await Student.find({
+    status: { $in: ["active", "suspended"] },
+    $or: [
+      { StudentID: { $regex: escaped, $options: "i" } },
+      { studentID: { $regex: escaped, $options: "i" } },
+    ],
+  })
+    .select("firstName lastName StudentID studentID")
+    .sort({ StudentID: 1, studentID: 1 })
+    .limit(10)
+    .lean();
+  res.json({
+    status: "success",
+    data: items.map((student) => ({
+      _id: student._id,
+      name: `${student.firstName} ${student.lastName}`,
+      studentId: student.StudentID ?? student.studentID ?? "",
+    })),
   });
 };

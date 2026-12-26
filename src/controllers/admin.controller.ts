@@ -25,7 +25,8 @@ export const auth = createAuthHandlers("admin");
 export const listStaff: RequestHandler = async (req, res) => {
   const category = req.query.category === "admin" ? "admin" : "teacher";
   const page = Math.max(1, Number(req.query.page) || 1);
-  check(Number.isSafeInteger(page) && page <= 100000, "Invalid page");
+    const pageSize = Number(req.query.pageSize ?? 20);
+    check(Number.isSafeInteger(page) && page <= 100000 && [10, 20, 50, 100].includes(pageSize), "Invalid pagination settings");
   const filter: Record<string, unknown> = {};
   if (req.query.status) {
     check(
@@ -52,8 +53,8 @@ export const listStaff: RequestHandler = async (req, res) => {
         `${accountIdFields[category]} customId firstName lastName email phone role status createdAt updatedAt __v`,
       )
       .sort({ createdAt: -1, _id: -1 })
-      .skip((page - 1) * 20)
-      .limit(20)
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
       .lean(),
     Model.countDocuments(filter),
   ]);
@@ -63,7 +64,7 @@ export const listStaff: RequestHandler = async (req, res) => {
       items: items.map((account) => exposeAccountId(account, category)),
       total,
       page,
-      pageSize: 20,
+        pageSize,
     },
   });
 };

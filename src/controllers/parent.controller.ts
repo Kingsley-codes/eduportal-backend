@@ -1,6 +1,8 @@
 import type { RequestHandler } from "express";
 import bcrypt from "bcrypt";
 import mongoose from "mongoose";
+import { AcademicSession } from "../models/academics.model.js";
+import { School } from "../models/platform.model.js";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
@@ -15,6 +17,7 @@ import {
 } from "../services/family.service.js";
 import { updateOwnProfile } from "../services/profile.service.js";
 import { feeAssessmentsForStudents } from "../services/fee-assessments.service.js";
+import { recordId } from "../services/family.service.js";
 import { createAuthHandlers } from "./auth.controller.js";
 
 export const auth = createAuthHandlers("parent");
@@ -28,8 +31,29 @@ export const listOwnFeeAssessments: RequestHandler = async (req, res) => {
   check(req.parent, "Authentication required", 401);
   const parent = await Parent.findById(req.parent).select("children").lean();
   check(parent, "Parent account not found", 404);
-  const data = await feeAssessmentsForStudents(parent.children);
-  res.json({ status: "success", data });
+  const page = Number(req.query.page ?? 1);
+  const pageSize = Number(req.query.pageSize ?? 20);
+  check(Number.isSafeInteger(page) && page > 0 && [10, 20, 50, 100].includes(pageSize), "Invalid pagination settings");
+  const school = await School.findById("school").select("activeSessionId activeTermId").lean();
+  const sessionWasSelected = Object.hasOwn(req.query, "sessionId");
+  const termWasSelected = Object.hasOwn(req.query, "termId");
+  const sessionId = sessionWasSelected
+    ? (req.query.sessionId ? recordId(req.query.sessionId) : undefined)
+    : school?.activeSessionId;
+  const activeSessionSelected = Boolean(
+    sessionId && school?.activeSessionId?.equals(sessionId),
+  );
+  const termId = termWasSelected
+    ? (req.query.termId ? recordId(req.query.termId) : undefined)
+    : (activeSessionSelected ? school?.activeTermId : undefined);
+  const data = await feeAssessmentsForStudents(parent.children, {
+    ...(sessionId ? { sessionId } : {}),
+    ...(termId ? { termId } : {}),
+    page,
+    pageSize,
+  });
+  const sessions = await AcademicSession.find().select("name terms.name").sort({ createdAt: -1 }).lean();
+  res.json({ status: "success", data: { ...data, sessions, activeSessionId: school?.activeSessionId, activeTermId: school?.activeTermId } });
 };
 
 export const registerParent: RequestHandler = async (req, res) => {

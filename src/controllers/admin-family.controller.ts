@@ -51,9 +51,10 @@ function studentDetails(body: Record<string, unknown>) {
 export function listFamilyAccounts(category: Category): RequestHandler {
   return async (req, res) => {
     const page = Number(req.query.page || 1);
+      const pageSize = Number(req.query.pageSize ?? 20);
     check(
-      Number.isSafeInteger(page) && page >= 1 && page <= 100000,
-      "Invalid page",
+        Number.isSafeInteger(page) && page >= 1 && page <= 100000 && [10, 20, 50, 100].includes(pageSize),
+        "Invalid pagination settings",
     );
     const filter: Record<string, unknown> = {};
     if (req.query.status) {
@@ -136,8 +137,8 @@ export function listFamilyAccounts(category: Category): RequestHandler {
       Model.find(filter)
         .select(`${accountSummary} ${accountIdFields[category]} ${extras}`)
         .sort({ createdAt: -1, _id: -1 })
-        .skip((page - 1) * 20)
-        .limit(20)
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
         .lean(),
       Model.countDocuments(filter),
     ]);
@@ -178,7 +179,7 @@ export function listFamilyAccounts(category: Category): RequestHandler {
         }),
         total,
         page,
-        pageSize: 20,
+        pageSize,
       },
     });
   };

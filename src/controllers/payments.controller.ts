@@ -324,9 +324,11 @@ export const flutterwaveWebhook: RequestHandler = async (req, res) => {
 
 export const listFinanceLedger: RequestHandler = async (req, res) => {
   const page = Number(req.query.page ?? 1);
+  const pageSize = Number(req.query.pageSize ?? 20);
   check(
-    Number.isSafeInteger(page) && page > 0 && page <= 100000,
-    "Invalid page",
+    Number.isSafeInteger(page) && page > 0 && page <= 100000 &&
+      [10, 20, 50, 100].includes(pageSize),
+    "Invalid pagination settings",
   );
   let filter: Record<string, unknown> = {
     ...(req.query.studentId
@@ -361,6 +363,18 @@ export const listFinanceLedger: RequestHandler = async (req, res) => {
         }
       : {}),
   };
+  if (req.query.q) {
+    const query = text(req.query.q, "Student search", 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const students = await Student.find({
+      $or: [
+        { firstName: { $regex: query, $options: "i" } },
+        { lastName: { $regex: query, $options: "i" } },
+        { StudentID: { $regex: query, $options: "i" } },
+        { studentID: { $regex: query, $options: "i" } },
+      ],
+    }).select("_id").limit(1000).lean();
+    filter.studentId = { $in: students.map(({ _id }) => _id) };
+  }
   if (req.query.sessionId || req.query.termId || req.query.className) {
     const assessments = await FeeAssessment.find({
       ...(req.query.sessionId
@@ -381,8 +395,8 @@ export const listFinanceLedger: RequestHandler = async (req, res) => {
   const [items, total] = await Promise.all([
     FeeLedgerEntry.find(filter as never)
       .sort({ createdAt: -1, _id: -1 })
-      .skip((page - 1) * 25)
-      .limit(25)
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
       .lean(),
     FeeLedgerEntry.countDocuments(filter as never),
   ]);
@@ -412,7 +426,7 @@ export const listFinanceLedger: RequestHandler = async (req, res) => {
       })),
       total,
       page,
-      pageSize: 25,
+      pageSize,
     },
   });
 };

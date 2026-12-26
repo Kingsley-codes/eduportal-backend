@@ -36,6 +36,7 @@ import {
   changeFeeStatus,
   listFeeAssessments,
   listFees,
+  searchFeeStudents,
   saveFee,
 } from "../controllers/admin-fees.controller.js";
 import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, reversePayment } from "../controllers/payments.controller.js";
@@ -156,6 +157,7 @@ router.post("/fees/refunds/manual", recordManualRefund);
 router.post("/fees/reversals", reversePayment);
 router.post("/fees/refunds/:id/refresh", refreshRefundStatus);
 router.get("/fees", listFees);
+router.get("/fees/students/search", searchFeeStudents);
 router.get("/fees/assessments", listFeeAssessments);
 router.post("/fees", saveFee);
 router.patch("/fees/:id", saveFee);
