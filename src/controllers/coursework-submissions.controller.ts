@@ -2,7 +2,7 @@ import type { RequestHandler } from "express";
 import mongoose, { type ClientSession, type Types } from "mongoose";
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
-import { check, newToken } from "../helpers/platform.js";
+import { check, newToken, text } from "../helpers/platform.js";
 import { CourseworkScore, CourseworkSubmission, Scorebook } from "../models/coursework.model.js";
 import { MediaCleanup } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
@@ -52,6 +52,7 @@ async function studentTasks(
               label: component.label,
               maxUnits: component.maxUnits,
               instructions: component.task.instructions,
+              imageCount: component.task.photos?.length ?? 0,
               deadline: component.task.deadline,
               accepting: choice.today <= component.task.deadline,
             },
@@ -95,7 +96,7 @@ export const readStudentAssignments: RequestHandler = async (req, res) => {
 
 export const submissionUpload: RequestHandler = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 5, fields: 0 },
+  limits: { fileSize: 5 * 1024 * 1024, files: 5, fields: 1, fieldSize: 10000 },
 }).array("photos", 5);
 
 export const submitAssignment: RequestHandler = async (req, res) => {
@@ -103,13 +104,17 @@ export const submitAssignment: RequestHandler = async (req, res) => {
   const componentId = recordId(req.params.componentId);
   const studentId = req.student!;
   const files = Array.isArray(req.files) ? req.files : [];
+  const response =
+    req.body.response === undefined || req.body.response === ""
+      ? ""
+      : text(req.body.response, "Response", 10000);
   check(
-    files.length > 0 &&
+    (files.length > 0 || response.length > 0) &&
       files.every(
         ({ buffer }) =>
           imageSignature(buffer) && (buffer[0] === 0xff || buffer[0] === 0x89),
       ),
-    "Submit one to five JPG or PNG images",
+    "Add a written response or one to five JPG or PNG images",
   );
   async function target(session?: ClientSession) {
     const task = (await studentTasks(studentId, session)).find(
@@ -130,7 +135,7 @@ export const submitAssignment: RequestHandler = async (req, res) => {
     return scope;
   }
   await target();
-  configurePrivateMedia();
+  if (files.length) configurePrivateMedia();
   const jobs: Types.ObjectId[] = [];
   const photos: { publicId: string; format: string }[] = [];
   try {
@@ -176,7 +181,7 @@ export const submitAssignment: RequestHandler = async (req, res) => {
         "This account cannot submit assignments",
         403,
       );
-      await CourseworkSubmission.create([{ ...scope, studentId, photos }], {
+      await CourseworkSubmission.create([{ ...scope, studentId, response, photos }], {
         session,
       });
       await MediaCleanup.deleteMany({ _id: { $in: jobs } }, { session });
@@ -214,8 +219,44 @@ export const readSubmissions: RequestHandler = async (req, res) => {
       enrollmentId: item.enrollmentId,
       submittedAt: item.createdAt,
       imageCount: item.photos.length,
+      response: item.response,
     })),
   });
+};
+
+export const openAssignmentPhoto: RequestHandler = async (req, res) => {
+  const index = Number(req.params.index);
+  check(Number.isInteger(index) && index >= 0 && index < 3, "Assignment image unavailable", 404);
+  const task = (await studentTasks(req.student!)).find(
+    (item) => item.bookId.equals(recordId(req.params.bookId)) && item.componentId.equals(recordId(req.params.componentId)),
+  );
+  const book = task && await Scorebook.findById(task.bookId).lean();
+  const component = book?.components.find(({ _id }) => _id.equals(task!.componentId));
+  const photo = component?.task?.photos?.[index];
+  check(photo, "Assignment image unavailable", 404);
+  configurePrivateMedia();
+  const url = cloudinary.utils.private_download_url(photo.publicId, photo.format, {
+    type: "authenticated", resource_type: "image", expires_at: Math.floor(Date.now() / 1000) + 60,
+  });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.redirect(url);
+};
+
+export const openTeacherAssignmentPhoto: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req);
+  const book = await authorizedBook(context, req.params.bookId);
+  const componentId = recordId(req.params.componentId);
+  const component = book.components.find(({ _id, kind }) => _id.equals(componentId) && kind === "assignment");
+  const index = Number(req.params.index);
+  check(Number.isInteger(index) && index >= 0 && index < 3, "Assignment image unavailable", 404);
+  const photo = component?.task?.photos?.[index];
+  check(photo, "Assignment image unavailable", 404);
+  configurePrivateMedia();
+  const url = cloudinary.utils.private_download_url(photo.publicId, photo.format, {
+    type: "authenticated", resource_type: "image", expires_at: Math.floor(Date.now() / 1000) + 60,
+  });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.redirect(url);
 };
 
 export const openSubmissionPhoto: RequestHandler = async (req, res) => {

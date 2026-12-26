@@ -3,6 +3,7 @@ import { readClassNotices } from "../controllers/class-communication.controller.
 import { readStudentScores } from "../controllers/student-scores.controller.js";
 import {
   readStudentAssignments,
+  openAssignmentPhoto,
   submissionUpload,
   submitAssignment,
 } from "../controllers/coursework-submissions.controller.js";
@@ -63,6 +64,7 @@ router.get("/assignments", studentReadOnlyAuthenticate, (req, res, next) => {
 router.get("/subjects", studentReadOnlyAuthenticate, readStudentSubjects);
 router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
 router.get("/coursework", studentReadOnlyAuthenticate, readStudentAssignments);
+router.get("/coursework/:bookId/components/:componentId/photos/:index", studentReadOnlyAuthenticate, openAssignmentPhoto);
 router.get("/scores", studentReadOnlyAuthenticate, readStudentScores);
 router.post(
   "/coursework/:bookId/components/:componentId/submission",

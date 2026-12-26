@@ -13,6 +13,7 @@ import {
   readCoursework,
   readScorePublication,
   saveCourseworkAssignment,
+  assignmentUpload,
   saveCourseworkScores,
 } from "../controllers/coursework.controller.js";
 import {
@@ -22,6 +23,7 @@ import {
 } from "../controllers/score-import.controller.js";
 import {
   openSubmissionPhoto,
+  openTeacherAssignmentPhoto,
   readSubmissions,
 } from "../controllers/coursework-submissions.controller.js";
 import {
@@ -74,13 +76,14 @@ const activities = "/assignments/:assignmentId";
 const component = `${activities}/coursework/:bookId/components/:componentId`;
 router.get(`${activities}/coursework`, readCoursework);
 router.patch(`${activities}/assessment`, configureAssessment);
-router.patch(`${component}/assignment`, saveCourseworkAssignment);
+router.patch(`${component}/assignment`, assignmentUpload, saveCourseworkAssignment);
 router.patch(`${component}/scores`, saveCourseworkScores);
 router.patch(`${component}/publication`, publishScores);
 router.get(`${component}/publication`, readScorePublication);
 router.post(`${component}/imports/preview`, importUpload, previewScoreImport);
 router.post(`${component}/imports/confirm`, confirmScoreImport);
 router.get(`${component}/submissions`, readSubmissions);
+router.get(`${component}/assignment/photos/:index`, openTeacherAssignmentPhoto);
 router.get(
   `${component}/submissions/:enrollmentId/photos/:index`,
   openSubmissionPhoto,

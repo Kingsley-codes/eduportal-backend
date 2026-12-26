@@ -1,6 +1,8 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
-import { check, fields, text } from "../helpers/platform.js";
+import multer from "multer";
+import { v2 as cloudinary } from "cloudinary";
+import { check, fields, newToken, text } from "../helpers/platform.js";
 import { Subject } from "../models/academics.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import {
@@ -26,6 +28,13 @@ import {
 } from "../services/coursework.service.js";
 import { recordId } from "../services/family.service.js";
 import { teacherAudit, teachingContext } from "../services/teaching.service.js";
+import { MediaCleanup } from "../models/platform.model.js";
+import { configurePrivateMedia, imageSignature } from "../services/media.service.js";
+
+export const assignmentUpload: RequestHandler = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 3, fields: 4 },
+}).array("photos", 3);
 
 export const readCoursework: RequestHandler = async (req, res) => {
   const context = await teachingContext(req);
@@ -125,6 +134,27 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
     status === "draft" || status === "published",
     "Choose draft or publish",
   );
+  const files = Array.isArray(req.files) ? req.files : [];
+  check(
+    files.every(({ buffer }) => imageSignature(buffer) && (buffer[0] === 0xff || buffer[0] === 0x89)),
+    "Use JPG or PNG assignment images",
+  );
+  if (files.length) configurePrivateMedia();
+  const jobs: mongoose.Types.ObjectId[] = [];
+  const photos: { publicId: string; format: string }[] = [];
+  try {
+    for (const { buffer } of files) {
+      const publicId = `coursework/${newToken()}`;
+      const job = await MediaCleanup.create({ publicId, notBefore: new Date(Date.now() + 3600000) });
+      jobs.push(job._id);
+      const photo = await new Promise<{ publicId: string; format: string }>((resolve, reject) => {
+        cloudinary.uploader.upload_stream({ public_id: publicId, type: "authenticated", resource_type: "image", allowed_formats: ["jpg", "jpeg", "png"], timeout: 30000 }, (error, result) => {
+          if (error || !result) reject(new Error("Assignment image upload failed"));
+          else resolve({ publicId: result.public_id, format: result.format });
+        }).end(buffer);
+      });
+      photos.push(photo);
+    }
   await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session);
     check(context.subjectId, "Choose a subject teaching assignment", 403);
@@ -139,6 +169,7 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
       "Choose an assignment component",
       404,
     );
+    const oldPhotos = component.task?.photos ?? [];
     check(
       deadline >= context.today &&
         deadline >= context.term.start &&
@@ -159,17 +190,32 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
       )
         check(
           instructions === component.task.instructions &&
-            deadline >= component.task.deadline,
+            deadline >= component.task.deadline &&
+            (!files.length || JSON.stringify(photos) === JSON.stringify(component.task.photos ?? [])),
           "After submission, you can only extend the deadline",
           409,
         );
     }
-    const after = { instructions, deadline, status };
+    const after = {
+      instructions,
+      deadline,
+      status,
+      photos: files.length ? photos : oldPhotos,
+    };
     await Scorebook.updateOne(
       { _id: book._id, "components._id": componentId },
       { $set: { "components.$.task": after }, $inc: { version: 1 } },
       { session },
     );
+    if (files.length) {
+      await MediaCleanup.deleteMany({ _id: { $in: jobs } }, { session });
+      for (const photo of oldPhotos)
+        await MediaCleanup.updateOne(
+          { publicId: photo.publicId },
+          { $set: { notBefore: new Date() } },
+          { upsert: true, session },
+        );
+    }
     await teacherAudit(
       session,
       req.teacher!,
@@ -179,6 +225,11 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
       { componentId, before: component.task, after },
     );
   });
+  } catch (error) {
+    if (jobs.length)
+      await MediaCleanup.updateMany({ _id: { $in: jobs } }, { notBefore: new Date() }).catch(() => undefined);
+    throw error;
+  }
   res.json({ status: "success" });
 };
 

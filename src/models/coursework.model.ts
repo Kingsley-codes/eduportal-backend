@@ -10,11 +10,19 @@ export const classTermFields = {
 export const classTermIndex = { sessionId: 1, termId: 1, armId: 1 } as const;
 
 export const assessmentKinds = ["assignment", "test", "exam"] as const;
+const upload = new Schema(
+  {
+    publicId: { type: String, required: true },
+    format: { type: String, required: true },
+  },
+  { _id: false },
+);
 const task = new Schema(
   {
     instructions: { type: String, required: true },
     deadline: { type: String, required: true },
     status: { type: String, enum: ["draft", "published"], required: true },
+    photos: { type: [upload], default: [] },
   },
   { _id: false },
 );
@@ -54,20 +62,14 @@ const score = new Schema(
 score.index({ bookId: 1, componentId: 1, enrollmentId: 1 }, { unique: true });
 export const CourseworkScore = model("CourseworkScore", score);
 
-const upload = new Schema(
-  {
-    publicId: { type: String, required: true },
-    format: { type: String, required: true },
-  },
-  { _id: false },
-);
 const submission = new Schema(
   {
     bookId: reference,
     componentId: reference,
     enrollmentId: reference,
     studentId: reference,
-    photos: { type: [upload], required: true },
+    response: { type: String, default: "" },
+    photos: { type: [upload], default: [] },
   },
   { timestamps: true },
 );
