@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { readClassNotices } from "../controllers/class-communication.controller.js";
+import { readClassNotices, savePushSubscription } from "../controllers/class-communication.controller.js";
 import { readStudentScores } from "../controllers/student-scores.controller.js";
 import {
   readStudentAssignments,
@@ -25,6 +25,7 @@ import {
   updateProfile,
 } from "../controllers/student.controller.js";
 import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
+import { initializeStudentPayment, verifyStudentPayment } from "../controllers/payments.controller.js";
 
 const router: Router = Router();
 
@@ -45,6 +46,8 @@ router.post(
   registrationStatus,
 );
 router.get("/fees", studentReadOnlyAuthenticate, listOwnFeeAssessments);
+router.post("/fees/payments", studentAuthenticate, initializeStudentPayment);
+router.get("/fees/payments/:reference/verify", studentAuthenticate, verifyStudentPayment);
 router.get("/profile", studentReadOnlyAuthenticate, (req, res, next) => {
   req.params.studentId = String(req.student);
   return childProfile()(req, res, next);
@@ -73,6 +76,8 @@ router.post(
   submitAssignment,
 );
 router.get("/notices", studentReadOnlyAuthenticate, readClassNotices("student"));
+router.post("/push-subscription", studentAuthenticate, savePushSubscription("student"));
+router.delete("/push-subscription", studentAuthenticate, savePushSubscription("student", true));
 
 // Lets a signed-in student update their own name or phone number.
 router.patch("/profile/student", studentAuthenticate, updateProfile);

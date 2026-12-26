@@ -1,0 +1,27 @@
+import webpush from "web-push";
+import { PushSubscription } from "../models/push-subscription.model.js";
+
+function configured() {
+  const { VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT } = process.env;
+  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY || !VAPID_SUBJECT) return false;
+  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  return true;
+}
+
+export async function sendClassPush(principal: "student" | "parent", ids: string[]) {
+  if (!configured() || !ids.length) return;
+  const subscriptions = await PushSubscription.find({ principal, accountId: { $in: ids } }).lean();
+  await Promise.all(subscriptions.map(async (subscription) => {
+    try {
+      await webpush.sendNotification(subscription as Parameters<typeof webpush.sendNotification>[0], JSON.stringify({
+        title: "New class notification",
+        body: "You have a new school notification.",
+        url: `/${principal}/communication`,
+      }));
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404 || (error as { statusCode?: number }).statusCode === 410) {
+        await PushSubscription.deleteOne({ _id: subscription._id });
+      }
+    }
+  }));
+}

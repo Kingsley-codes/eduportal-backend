@@ -2,6 +2,10 @@ import "dotenv/config";
 import { server } from "./app.js";
 import mongoose from "mongoose";
 import { deliverNextEmail } from "./services/email.service.js";
+import { backfillTransactions } from "./controllers/payments.controller.js";
+import { Transaction } from "./models/transaction.model.js";
+import { PushSubscription } from "./models/push-subscription.model.js";
+import { SupportTicket } from "./models/support-ticket.model.js";
 import { cleanupNextPhoto } from "./services/media.service.js";
 import {
   AcademicRevision,
@@ -50,6 +54,9 @@ try {
       TeacherAssignment,
       FeeAssessment,
       FeeStructure,
+      Transaction,
+      PushSubscription,
+      SupportTicket,
       AttendanceRegister,
       ClassOfferings,
       SubjectMeetings,
@@ -65,6 +72,7 @@ try {
     ].map((model) => model.init()),
   );
   await migrateStudents();
+  await backfillTransactions();
   await backfillAuditReferences();
   console.log("MongoDB Connected Successfully");
 } catch (error) {

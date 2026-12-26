@@ -9,6 +9,7 @@ import {
 } from "../models/academics.model.js";
 import { FeeAssessment, FeeLedgerEntry, FeeStructure } from "../models/fees.model.js";
 import Student from "../models/student.model.js";
+import Parent from "../models/parent.model.js";
 import {
   assessTermFees,
   feeLookup,
@@ -460,18 +461,20 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
       : {}),
     ...(className ? { className } : {}),
   };
-  const [items, total, classes] = await Promise.all([
+  const [items, total, classLevels, classArms] = await Promise.all([
     FeeAssessment.find(filter)
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * pageSize)
       .limit(pageSize)
       .lean(),
     FeeAssessment.countDocuments(filter),
-    FeeAssessment.distinct("className", {
-      ...(req.query.sessionId ? { sessionId: recordId(req.query.sessionId) } : {}),
-      ...(req.query.termId ? { termId: recordId(req.query.termId) } : {}),
-    }),
+    ClassLevel.find({ active: true }).select("_id name").sort({ name: 1 }).lean(),
+    ClassArm.find({ active: true }).select("levelId name").sort({ name: 1 }).lean(),
   ]);
+  const classNames = classLevels.flatMap((level) => {
+    const arms = classArms.filter((arm) => String(arm.levelId) === String(level._id));
+    return arms.length ? arms.map((arm) => `${level.name} ${arm.name}`) : [level.name];
+  }).sort((a, b) => a.localeCompare(b));
   const students = await Student.find({
     _id: { $in: items.map((item) => item.studentId) },
   })
@@ -512,9 +515,7 @@ export const listFeeAssessments: RequestHandler = async (req, res) => {
       total,
       page,
       pageSize,
-      classes: classes
-        .filter((value): value is string => typeof value === "string")
-        .sort((a, b) => a.localeCompare(b)),
+      classes: classNames,
     },
   });
 };
@@ -534,12 +535,24 @@ export const searchFeeStudents: RequestHandler = async (req, res) => {
     .sort({ StudentID: 1, studentID: 1 })
     .limit(10)
     .lean();
+  const parents = await Parent.find({ status: "active", children: { $in: items.map(({ _id }) => _id) } })
+    .select("firstName lastName parentID children")
+    .lean();
+  const parentsByStudent = new Map<string, typeof parents>();
+  for (const parent of parents) for (const child of parent.children) {
+    parentsByStudent.set(String(child), [...(parentsByStudent.get(String(child)) ?? []), parent]);
+  }
   res.json({
     status: "success",
     data: items.map((student) => ({
       _id: student._id,
       name: `${student.firstName} ${student.lastName}`,
       studentId: student.StudentID ?? student.studentID ?? "",
+      parents: (parentsByStudent.get(String(student._id)) ?? []).map((parent) => ({
+        id: parent._id,
+        name: `${parent.firstName} ${parent.lastName}`,
+        parentId: parent.parentID,
+      })),
     })),
   });
 };

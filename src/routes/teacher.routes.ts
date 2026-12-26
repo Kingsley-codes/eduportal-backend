@@ -41,6 +41,7 @@ import {
   openScopedStudent,
   readClassNotices,
   readTeacherNotes,
+  replyTeacherNote,
 } from "../controllers/class-communication.controller.js";
 import {
   approveClassLink,
@@ -95,6 +96,7 @@ router.get(`${activities}/promotions`, readPromotionOptions);
 router.patch(`${activities}/promotions/:enrollmentId`, saveTeacherPromotion);
 router.get(`${activities}/notes`, readTeacherNotes);
 router.post(`${activities}/notes`, createTeacherNote);
+router.post(`${activities}/notes/:noteId/replies`, replyTeacherNote);
 router.get(`${activities}/students/:studentId`, openScopedStudent);
 router.get(`${activities}/contacts`, listClassContacts);
 router.get(

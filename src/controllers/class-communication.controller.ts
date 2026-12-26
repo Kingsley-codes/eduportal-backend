@@ -22,6 +22,9 @@ import {
   writeAcademicContext,
 } from "../services/academics.service.js";
 import { recordId } from "../services/family.service.js";
+import { publishRealtime } from "../services/realtime.service.js";
+import { PushSubscription } from "../models/push-subscription.model.js";
+import { sendClassPush } from "../services/push.service.js";
 import {
   classRoster,
   teacherAudit,
@@ -82,6 +85,25 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
     );
   });
   res.status(201).json({ status: "success" });
+};
+
+export const replyTeacherNote: RequestHandler = async (req, res) => {
+  fields(req.body, ["body"]);
+  const body = text(req.body.body, "Message", 2000);
+  const note = await TeacherNote.findById(recordId(req.params.noteId));
+  check(note, "Teacher conversation not found", 404);
+  const context = await teachingContext(req);
+  check(context.scope.sessionId.equals(note.sessionId) && context.scope.termId.equals(note.termId) && context.scope.armId.equals(note.armId), "Teacher conversation unavailable", 404);
+  const roster = await teachingRoster(context);
+  check(roster.some(({ studentId }) => studentId.equals(note.studentId)), "Student unavailable in this class", 404);
+  if (context.subjectId) check(context.subjectId.equals(note.subjectId) && String(req.teacher) === String(note.teacherId), "Teacher conversation unavailable", 404);
+  else check(!context.subjectId, "Teacher conversation unavailable", 404);
+  note.replies.push({ teacherId: req.teacher!, teacherName: context.assignment.teacherName, body, createdAt: new Date() });
+  await note.save();
+  const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId").lean();
+  publishRealtime("teacher", String(note.teacherId), { type: "teacher-note", noteId: String(note._id) });
+  if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), { type: "teacher-note", noteId: String(note._id) });
+  res.status(201).json({ status: "success", data: note });
 };
 
 export const openScopedStudent: RequestHandler = async (req, res) => {
@@ -314,7 +336,7 @@ export function classConversation(
     if (write) {
       fields(req.body, ["body"]);
       const body = text(req.body.body, "Message", 2000);
-      await mongoose.connection.transaction(async (session) => {
+      const saved = await mongoose.connection.transaction(async (session) => {
         const scope = await thread(req, session);
         const [message] = await ClassMessage.create(
           [{ ...scope, sender: side, body }],
@@ -329,7 +351,12 @@ export function classConversation(
             message!._id,
             { studentId: scope.studentId, parentId: scope.parentId },
           );
+        const assignment = await TeacherAssignment.findById(scope.assignmentId).select("teacherId").session(session).lean();
+        return { message: message!, scope, teacherId: assignment?.teacherId };
       });
+      const event = { type: "class-message", thread: `${saved.scope.studentId}:${saved.scope.parentId}`, message: saved.message };
+      publishRealtime("parent", String(saved.scope.parentId), event);
+      if (saved.teacherId) publishRealtime("teacher", String(saved.teacherId), event);
       res.status(201).json({ status: "success" });
       return;
     }
@@ -352,7 +379,7 @@ export const createClassNotice: RequestHandler = async (req, res) => {
     audience === "students" || audience === "parents" || audience === "both",
     "Choose who receives the notification",
   );
-  await mongoose.connection.transaction(async (session) => {
+  const recipients = await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session, true);
     const studentIds = (await classRoster(context, session)).map(
       ({ studentId }) => studentId,
@@ -399,9 +426,35 @@ export const createClassNotice: RequestHandler = async (req, res) => {
         parentCount: parentIds.length,
       },
     );
+    return { studentIds: studentIds.map(String), parentIds: parentIds.map(({ _id }) => String(_id)) };
   });
+  if (audience !== "parents") void sendClassPush("student", recipients.studentIds);
+  if (audience !== "students") void sendClassPush("parent", recipients.parentIds);
   res.status(201).json({ status: "success" });
 };
+
+export function savePushSubscription(side: "student" | "parent", remove = false): RequestHandler {
+  return async (req, res) => {
+    const accountId = side === "student" ? req.student! : req.parent!;
+    if (remove) {
+      fields(req.body, ["endpoint"]);
+      const endpoint = text(req.body.endpoint, "Push endpoint", 2000);
+      await PushSubscription.deleteOne({ principal: side, accountId, endpoint });
+      res.status(204).end();
+      return;
+    }
+    fields(req.body, ["endpoint", "keys"]);
+    const endpoint = text(req.body.endpoint, "Push endpoint", 2000);
+    const keys = req.body.keys as Record<string, unknown> | undefined;
+    check(keys && typeof keys.p256dh === "string" && typeof keys.auth === "string", "Invalid push subscription");
+    await PushSubscription.findOneAndUpdate(
+      { endpoint },
+      { $set: { principal: side, accountId, endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } } },
+      { upsert: true, new: true },
+    );
+    res.status(204).end();
+  };
+}
 
 export function readClassNotices(
   side: "teacher" | "student" | "parent",

@@ -12,9 +12,11 @@ import {
   classConversation,
   listParentContacts,
   readClassNotices,
+  savePushSubscription,
 } from "../controllers/class-communication.controller.js";
 import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
 import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
+import { createParentTicket, listParentTickets, parentTicketMessage } from "../controllers/support.controller.js";
 
 const router: Router = Router();
 
@@ -41,6 +43,11 @@ router.post(
   classConversation("parent", true),
 );
 router.get("/notices", parentAuthenticate, readClassNotices("parent"));
+router.get("/support-tickets", parentAuthenticate, listParentTickets);
+router.post("/support-tickets", parentAuthenticate, createParentTicket);
+router.post("/support-tickets/:id/messages", parentAuthenticate, parentTicketMessage);
+router.post("/push-subscription", parentAuthenticate, savePushSubscription("parent"));
+router.delete("/push-subscription", parentAuthenticate, savePushSubscription("parent", true));
 router.post(
   "/children/lookup",
   parentAuthenticate,

@@ -11,6 +11,12 @@ const note = new Schema(
     teacherId: reference,
     teacherName: { type: String, required: true },
     body: { type: String, required: true },
+    replies: [{
+      teacherId: reference,
+      teacherName: { type: String, required: true },
+      body: { type: String, required: true, maxlength: 2000 },
+      createdAt: { type: Date, required: true, default: Date.now },
+    }],
   },
   { timestamps: true },
 );

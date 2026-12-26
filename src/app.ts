@@ -6,6 +6,7 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import cors from "cors";
 import { createServer } from "http";
+import { WebSocketServer } from "ws";
 import { sanitize } from "./middleware/mongodbSantizer.js";
 import { csrfProtection } from "./middleware/csrfProtection.js";
 import authRouter from "./routes/auth.routes.js";
@@ -18,6 +19,12 @@ import parentRouter from "./routes/parent.routes.js";
 import studentRouter from "./routes/student.routes.js";
 import { HttpError } from "./helpers/platform.js";
 import { flutterwaveWebhook } from "./controllers/payments.controller.js";
+import { verifyToken, type PrincipalType } from "./helpers/jwtHelper.js";
+import Admin from "./models/admin.model.js";
+import Teacher from "./models/teacher.model.js";
+import Parent from "./models/parent.model.js";
+import Student from "./models/student.model.js";
+import { addRealtimeClient } from "./services/realtime.service.js";
 
 const allowedOrigins = [
   process.env.FRONTEND_URL,
@@ -27,6 +34,38 @@ const allowedOrigins = [
 
 const app: express.Application = express();
 const server = createServer(app);
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+async function socketAccount(principal: "admin" | "teacher" | "parent" | "student", id: string) {
+  if (principal === "admin") return Admin.findById(id).select("_id status +sessionVersion");
+  if (principal === "teacher") return Teacher.findById(id).select("_id status +sessionVersion");
+  if (principal === "parent") return Parent.findById(id).select("_id status +sessionVersion");
+  return Student.findById(id).select("_id status +sessionVersion");
+}
+server.on("upgrade", async (request, socket, head) => {
+  try {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname !== "/ws") throw new Error("Unknown socket path");
+    const origin = request.headers.origin;
+    if (origin && !allowedOrigins.includes(origin)) throw new Error("Origin denied");
+    const cookies = Object.fromEntries((request.headers.cookie ?? "").split(";").map((part) => {
+      const index = part.indexOf("=");
+      return index < 0 ? ["", ""] : [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1).trim())];
+    }));
+    const principal = (["admin", "teacher", "parent", "student"] as const).find((name) => cookies[`${name}_token`]);
+    if (!principal) throw new Error("Authentication required");
+    const payload = verifyToken(cookies[`${principal}_token`]!, principal as PrincipalType);
+    const account = await socketAccount(principal, payload.sub);
+    if (!account || account.status !== "active" || account.sessionVersion !== payload.sv) throw new Error("Invalid session");
+    sockets.handleUpgrade(request, socket, head, (client) => {
+      addRealtimeClient(`${principal}:${account._id}`, client);
+      if (principal === "admin") addRealtimeClient("admin:support", client);
+      client.send(JSON.stringify({ type: "connected" }));
+    });
+  } catch {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+  }
+});
 
 // Middleware
 app.use((req, res, next) => {
