@@ -12,7 +12,7 @@ import {
 } from "../services/academics.service.js";
 import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
-import { check, fields, text } from "../helpers/platform.js";
+import { check, encrypt, fields, text } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { configurePrivateMedia } from "../services/media.service.js";
 import { studentContacts } from "../services/student-contacts.service.js";
@@ -470,5 +470,22 @@ export const reviewChild: RequestHandler = async (req, res) => {
       { session },
     );
   });
+  if (decision === "reject") {
+    const [parent, student, school] = await Promise.all([
+      Parent.findById(id).select("firstName email").lean(),
+      Student.findById(studentId).select("firstName lastName StudentID studentID").lean(),
+      School.findById("school").select("name").lean(),
+    ]);
+    check(parent && student, "Link request details are unavailable", 404);
+    await EmailJob.create({
+      accountId: parent._id,
+      category: "parent",
+      to: parent.email,
+      subject: "Update on your student link request",
+      encryptedBody: encrypt(
+        `Hello ${parent.firstName},\n\n${school?.name ?? "Your school"} reviewed your request to link ${student.firstName} ${student.lastName} (${student.StudentID ?? student.studentID ?? "student ID unavailable"}) and could not approve it. Please contact the school office if you need help.`,
+      ),
+    });
+  }
   res.json({ status: "success" });
 };

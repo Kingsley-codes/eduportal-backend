@@ -29,6 +29,7 @@ import {
 } from "./models/teaching.model.js";
 import { migrateStudents } from "./services/student-migration.js";
 import AuditLog, { backfillAuditReferences } from "./models/audit.log.model.js";
+import { closeResolvedSupportTickets } from "./services/support-ticket-lifecycle.service.js";
 
 const PORT = process.env.PORT || 4000;
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -90,8 +91,9 @@ function scheduleEmailWorker() {
     emailWorkerRun = Promise.allSettled([
       deliverNextEmail(),
       cleanupNextPhoto(),
+      closeResolvedSupportTickets(),
     ])
-      .then(([email, media]) => {
+      .then(([email, media, tickets]) => {
         if (email.status === "rejected")
           console.error(
             "[Email worker] Queue processing failed. Retrying in 5 seconds.",
@@ -100,6 +102,8 @@ function scheduleEmailWorker() {
           console.error(
             "[Media cleanup] Queue processing failed. Retrying in 5 seconds.",
           );
+        if (tickets.status === "rejected")
+          console.error("[Support ticket lifecycle] Scheduled close failed. Retrying in 5 seconds.");
       })
       .finally(() => {
         if (!shuttingDown) scheduleEmailWorker();

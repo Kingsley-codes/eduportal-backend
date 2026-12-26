@@ -20,10 +20,12 @@ const schema = new Schema({
   status: { type: String, enum: ["open", "in_progress", "resolved", "closed"], default: "open", required: true },
   messages: { type: [reply], default: [] },
   resolvedAt: { type: Date, default: null },
+  closedAt: { type: Date, default: null },
 }, { timestamps: true });
 schema.pre("validate", function () {
   if (!this.ticketId) this.ticketId = `SUP-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
 });
 schema.index({ parentId: 1, updatedAt: -1 });
 schema.index({ status: 1, updatedAt: -1 });
+schema.index({ closedAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
 export const SupportTicket = model("SupportTicket", schema);

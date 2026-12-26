@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
 import { check } from "../helpers/platform.js";
-import { Enrollment } from "../models/academics.model.js";
+import { Enrollment, Subject } from "../models/academics.model.js";
 import { CourseworkScore, CourseworkSubmission, Scorebook, TermReport } from "../models/coursework.model.js";
 import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
 import { AttendanceRegister } from "../models/teaching.model.js";
@@ -32,9 +32,11 @@ export function childAttendance(parent = false): RequestHandler {
     await allowedStudent(studentId, parent ? req.parent : undefined);
     const enrollments = await Enrollment.find({ studentId }).lean();
     const registers = await AttendanceRegister.find({ "entries.studentId": studentId }).sort({ date: 1 }).lean();
+    const subjectIds = [...new Set(registers.flatMap((row) => row.subjectId ? [String(row.subjectId)] : []))];
+    const subjects = await Subject.find({ _id: { $in: subjectIds } }).select("name").lean();
     const data = enrollments.map((enrollment) => {
       const relevant = registers.filter((row) => row.sessionId.equals(enrollment.sessionId) && row.termId.equals(enrollment.termId));
-      const records = relevant.flatMap((row) => row.entries.filter((entry) => entry.studentId.equals(studentId)).map((entry) => ({ date: row.date, subjectId: row.subjectId, present: entry.present })));
+      const records = relevant.flatMap((row) => row.entries.filter((entry) => entry.studentId.equals(studentId)).map((entry) => ({ date: row.date, subjectId: row.subjectId, subjectName: subjects.find((subject) => row.subjectId && subject._id.equals(row.subjectId))?.name ?? (row.subjectId ? "Subject" : "Class register"), present: entry.present })));
       const present = records.filter((item) => item.present).length;
       return { enrollmentId: enrollment._id, sessionId: enrollment.sessionId, termId: enrollment.termId, className: enrollment.className, records, present, absent: records.length - present, eligibleDays: records.length, percentage: records.length ? Math.round(present / records.length * 10000) / 100 : null };
     });
@@ -69,6 +71,20 @@ export function childAssignments(parent = false): RequestHandler {
       graded: resultsAllowed && scores.some((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)),
       score: resultsAllowed ? scores.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)) ?? null : null,
     })) });
+  };
+}
+
+export function childSubjects(parent = false): RequestHandler {
+  return async (req, res) => {
+    const studentId = recordId(req.params.studentId);
+    await allowedStudent(studentId, parent ? req.parent : undefined);
+    const choice = await studentOffering(studentId);
+    if (!choice) { res.json({ status: "success", data: [] }); return; }
+    const selected = new Set((choice.selected?.optionalSubjectIds ?? []).map(String));
+    const data = choice.offerings.subjects
+      .filter((item) => item.compulsory || selected.has(String(item.subjectId)))
+      .map((item) => ({ subjectId: String(item.subjectId), name: item.name, compulsory: item.compulsory }));
+    res.json({ status: "success", data });
   };
 }
 

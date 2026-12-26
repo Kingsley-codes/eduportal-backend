@@ -45,6 +45,7 @@ import {
   changeClassMessage,
   changeTeacherNote,
   changeTeacherReply,
+  listTeacherNoteContacts,
 } from "../controllers/class-communication.controller.js";
 import {
   approveClassLink,
@@ -98,6 +99,7 @@ router.patch(`${activities}/reports/:enrollmentId`, saveTeacherReport);
 router.get(`${activities}/promotions`, readPromotionOptions);
 router.patch(`${activities}/promotions/:enrollmentId`, saveTeacherPromotion);
 router.get(`${activities}/notes`, readTeacherNotes);
+router.get(`${activities}/notes/contacts`, listTeacherNoteContacts);
 router.post(`${activities}/notes`, createTeacherNote);
 router.post(`${activities}/notes/:noteId/replies`, replyTeacherNote);
 router.patch(`${activities}/notes/:noteId`, changeTeacherNote());

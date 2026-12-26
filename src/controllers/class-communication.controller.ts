@@ -62,7 +62,7 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
   fields(req.body, ["studentId", "body", "imageData"]);
   const studentId = recordId(req.body.studentId);
   const content = chatContent(req.body);
-  await mongoose.connection.transaction(async (session) => {
+  const note = await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session);
     check(context.subjectId, "Choose a subject teaching assignment", 403);
     const roster = await teachingRoster(context, session);
@@ -93,8 +93,32 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
       note!._id,
       { studentId },
     );
+    return note!;
   });
+  const context = await teachingContext(req);
+  const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId").lean();
+  const event = { type: "teacher-note", noteId: String(note._id) };
+  publishRealtime("teacher", String(note.teacherId), event);
+  if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), event);
   res.status(201).json({ status: "success" });
+};
+
+export const listTeacherNoteContacts: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req);
+  if (context.subjectId) {
+    const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId teacherName").lean();
+    res.json({ status: "success", data: classTeacher ? [{ teacherId: String(classTeacher.teacherId), name: classTeacher.teacherName, role: "Class teacher" }] : [] });
+    return;
+  }
+  const assignments = await TeacherAssignment.find({ ...context.scope, subjectId: { $ne: null }, current: true }).select("teacherId teacherName subjectName").lean();
+  const unique = new Map<string, { teacherId: string; name: string; subjects: string[] }>();
+  for (const assignment of assignments) {
+    const teacherId = String(assignment.teacherId);
+    const current = unique.get(teacherId) ?? { teacherId, name: assignment.teacherName, subjects: [] };
+    if (assignment.subjectName && !current.subjects.includes(assignment.subjectName)) current.subjects.push(assignment.subjectName);
+    unique.set(teacherId, current);
+  }
+  res.json({ status: "success", data: [...unique.values()].map((item) => ({ ...item, role: "Subject teacher" })) });
 };
 
 export const replyTeacherNote: RequestHandler = async (req, res) => {

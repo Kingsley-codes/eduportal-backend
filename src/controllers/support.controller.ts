@@ -76,7 +76,23 @@ export const resolveSupportTicket: RequestHandler = async (req, res) => {
   check(ticket.status === "open" || ticket.status === "in_progress", "This ticket is already resolved", 409);
   ticket.status = "resolved";
   ticket.resolvedAt = new Date();
+  ticket.closedAt = null;
   await ticket.save();
+  publishRealtime("parent", String(ticket.parentId), { type: "support-ticket", ticketId: ticket.ticketId });
+  publishRealtime("admin", "support", { type: "support-ticket", ticketId: ticket.ticketId });
+  res.json({ status: "success", data: ticket });
+};
+
+export const resolveParentTicket: RequestHandler = async (req, res) => {
+  fields(req.body, []);
+  const ticket = await SupportTicket.findOne({ _id: recordId(req.params.id), parentId: req.parent! });
+  check(ticket, "Support ticket not found", 404);
+  check(ticket.status === "open" || ticket.status === "in_progress", "This ticket is already resolved", 409);
+  ticket.status = "resolved";
+  ticket.resolvedAt = new Date();
+  ticket.closedAt = null;
+  await ticket.save();
+  publishRealtime("admin", "support", { type: "support-ticket", ticketId: ticket.ticketId });
   publishRealtime("parent", String(ticket.parentId), { type: "support-ticket", ticketId: ticket.ticketId });
   res.json({ status: "success", data: ticket });
 };

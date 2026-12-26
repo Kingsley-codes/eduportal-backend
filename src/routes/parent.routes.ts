@@ -16,9 +16,9 @@ import {
   changeClassMessage,
   changeClassNotice,
 } from "../controllers/class-communication.controller.js";
-import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
+import { childAssignments, childAttendance, childProfile, childResults, childSubjects } from "../controllers/family-academics.controller.js";
 import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
-import { changeTicketMessage, createParentTicket, listParentTickets, parentTicketMessage } from "../controllers/support.controller.js";
+import { changeTicketMessage, createParentTicket, listParentTickets, parentTicketMessage, resolveParentTicket } from "../controllers/support.controller.js";
 
 const router: Router = Router();
 
@@ -32,6 +32,7 @@ router.get("/fees/payments/:reference/verify", parentAuthenticate, verifyOwnPaym
 router.get("/children/:studentId/profile", parentAuthenticate, childProfile(true));
 router.get("/children/:studentId/attendance", parentAuthenticate, childAttendance(true));
 router.get("/children/:studentId/assignments", parentAuthenticate, childAssignments(true));
+router.get("/children/:studentId/subjects", parentAuthenticate, childSubjects(true));
 router.get("/children/:studentId/results", parentAuthenticate, childResults(true));
 router.get("/contacts", parentAuthenticate, listParentContacts);
 router.get(
@@ -51,6 +52,7 @@ router.post("/notices/:id/read", parentAuthenticate, changeClassNotice("parent")
 router.delete("/notices/:id", parentAuthenticate, changeClassNotice("parent", true));
 router.get("/support-tickets", parentAuthenticate, listParentTickets);
 router.post("/support-tickets", parentAuthenticate, createParentTicket);
+router.post("/support-tickets/:id/resolve", parentAuthenticate, resolveParentTicket);
 router.post("/support-tickets/:id/messages", parentAuthenticate, parentTicketMessage);
 router.patch("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent"));
 router.delete("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent", true));
