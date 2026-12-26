@@ -5,7 +5,10 @@ const reply = new Schema({
   senderType: { type: String, enum: ["parent", "admin"], required: true },
   senderId: { type: Schema.Types.ObjectId, required: true },
   senderName: { type: String, required: true },
-  body: { type: String, required: true, maxlength: 4000 },
+  body: { type: String, default: "", maxlength: 4000 },
+  imageData: { type: String, default: null },
+  editedAt: { type: Date, default: null },
+  deletedAt: { type: Date, default: null },
   createdAt: { type: Date, required: true, default: Date.now },
 }, { _id: true });
 

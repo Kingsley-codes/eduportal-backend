@@ -1,5 +1,8 @@
-import webpush from "web-push";
+import { createRequire } from "node:module";
 import { PushSubscription } from "../models/push-subscription.model.js";
+
+const require = createRequire(import.meta.url);
+const webpush = require("web-push") as typeof import("web-push");
 
 function configured() {
   const { VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT } = process.env;

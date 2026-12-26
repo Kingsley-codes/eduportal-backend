@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { readClassNotices, savePushSubscription } from "../controllers/class-communication.controller.js";
+import { changeClassNotice, readClassNotices, savePushSubscription } from "../controllers/class-communication.controller.js";
 import { readStudentScores } from "../controllers/student-scores.controller.js";
 import {
   readStudentAssignments,
@@ -76,6 +76,8 @@ router.post(
   submitAssignment,
 );
 router.get("/notices", studentReadOnlyAuthenticate, readClassNotices("student"));
+router.post("/notices/:id/read", studentReadOnlyAuthenticate, changeClassNotice("student"));
+router.delete("/notices/:id", studentReadOnlyAuthenticate, changeClassNotice("student", true));
 router.post("/push-subscription", studentAuthenticate, savePushSubscription("student"));
 router.delete("/push-subscription", studentAuthenticate, savePushSubscription("student", true));
 

@@ -13,10 +13,12 @@ import {
   listParentContacts,
   readClassNotices,
   savePushSubscription,
+  changeClassMessage,
+  changeClassNotice,
 } from "../controllers/class-communication.controller.js";
 import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
 import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
-import { createParentTicket, listParentTickets, parentTicketMessage } from "../controllers/support.controller.js";
+import { changeTicketMessage, createParentTicket, listParentTickets, parentTicketMessage } from "../controllers/support.controller.js";
 
 const router: Router = Router();
 
@@ -42,10 +44,16 @@ router.post(
   parentAuthenticate,
   classConversation("parent", true),
 );
+router.patch("/messages/:studentId/:messageId", parentAuthenticate, changeClassMessage("parent"));
+router.delete("/messages/:studentId/:messageId", parentAuthenticate, changeClassMessage("parent", true));
 router.get("/notices", parentAuthenticate, readClassNotices("parent"));
+router.post("/notices/:id/read", parentAuthenticate, changeClassNotice("parent"));
+router.delete("/notices/:id", parentAuthenticate, changeClassNotice("parent", true));
 router.get("/support-tickets", parentAuthenticate, listParentTickets);
 router.post("/support-tickets", parentAuthenticate, createParentTicket);
 router.post("/support-tickets/:id/messages", parentAuthenticate, parentTicketMessage);
+router.patch("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent"));
+router.delete("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent", true));
 router.post("/push-subscription", parentAuthenticate, savePushSubscription("parent"));
 router.delete("/push-subscription", parentAuthenticate, savePushSubscription("parent", true));
 router.post(

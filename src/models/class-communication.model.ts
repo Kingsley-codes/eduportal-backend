@@ -10,11 +10,17 @@ const note = new Schema(
     studentId: reference,
     teacherId: reference,
     teacherName: { type: String, required: true },
-    body: { type: String, required: true },
+    body: { type: String, default: "" },
+    imageData: { type: String, default: null },
+    editedAt: { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
     replies: [{
       teacherId: reference,
       teacherName: { type: String, required: true },
-      body: { type: String, required: true, maxlength: 2000 },
+      body: { type: String, default: "", maxlength: 2000 },
+      imageData: { type: String, default: null },
+      editedAt: { type: Date, default: null },
+      deletedAt: { type: Date, default: null },
       createdAt: { type: Date, required: true, default: Date.now },
     }],
   },
@@ -30,7 +36,10 @@ const message = new Schema(
     studentId: reference,
     parentId: reference,
     sender: { type: String, enum: ["teacher", "parent"], required: true },
-    body: { type: String, required: true },
+    body: { type: String, default: "" },
+    imageData: { type: String, default: null },
+    editedAt: { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
@@ -46,6 +55,10 @@ const notice = new Schema(
     body: { type: String, required: true },
     studentIds: [Schema.Types.ObjectId],
     parentIds: [Schema.Types.ObjectId],
+    readByStudentIds: { type: [Schema.Types.ObjectId], default: [] },
+    deletedByStudentIds: { type: [Schema.Types.ObjectId], default: [] },
+    readByParentIds: { type: [Schema.Types.ObjectId], default: [] },
+    deletedByParentIds: { type: [Schema.Types.ObjectId], default: [] },
     audience: {
       type: String,
       enum: ["students", "parents", "both"],
@@ -56,4 +69,5 @@ const notice = new Schema(
 );
 notice.index({ studentIds: 1, createdAt: -1 });
 notice.index({ parentIds: 1, createdAt: -1 });
+notice.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
 export const ClassNotice = model("ClassNotice", notice);

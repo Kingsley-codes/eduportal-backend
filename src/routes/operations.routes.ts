@@ -40,7 +40,7 @@ import {
   saveFee,
 } from "../controllers/admin-fees.controller.js";
 import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, reversePayment } from "../controllers/payments.controller.js";
-import { adminTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
+import { adminTicketMessage, changeTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
 
 const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
@@ -153,6 +153,8 @@ router.get("/audit/:id", auditDetail);
 
 router.get("/support-tickets", adminAuthenticate, supportStaff, listSupportTickets);
 router.post("/support-tickets/:id/messages", adminAuthenticate, supportStaff, adminTicketMessage);
+router.patch("/support-tickets/:id/messages/:messageId", adminAuthenticate, supportStaff, changeTicketMessage("admin"));
+router.delete("/support-tickets/:id/messages/:messageId", adminAuthenticate, supportStaff, changeTicketMessage("admin", true));
 router.post("/support-tickets/:id/resolve", adminAuthenticate, supportStaff, resolveSupportTicket);
 
 router.use("/fees", adminAuthenticate, finance);

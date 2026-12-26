@@ -25,12 +25,18 @@ import { recordId } from "../services/family.service.js";
 import { publishRealtime } from "../services/realtime.service.js";
 import { PushSubscription } from "../models/push-subscription.model.js";
 import { sendClassPush } from "../services/push.service.js";
+import { canEditChatMessage, chatContent } from "../services/chat-content.js";
 import {
   classRoster,
   teacherAudit,
   teachingContext,
   teachingRoster,
 } from "../services/teaching.service.js";
+
+function checkTeacherThreadSize(messages: Array<{ _id?: unknown; imageData?: string | null }>, replacingId?: string, nextImage?: string, existingImage?: string | null) {
+  const currentBytes = messages.reduce((total, message) => total + (String(message._id ?? "") === replacingId ? 0 : Buffer.byteLength(message.imageData ?? "")), 0);
+  check(currentBytes + Buffer.byteLength(nextImage ?? "") + Buffer.byteLength(existingImage ?? "") <= 8 * 1024 * 1024, "This teacher conversation has reached its image storage limit", 413);
+}
 
 export const readTeacherNotes: RequestHandler = async (req, res) => {
   const context = await teachingContext(req);
@@ -45,13 +51,17 @@ export const readTeacherNotes: RequestHandler = async (req, res) => {
     .sort({ createdAt: -1 })
     .limit(100)
     .lean();
-  res.json({ status: "success", data: notes });
+  res.json({ status: "success", data: notes.map((note) => ({
+    ...note,
+    canEdit: String(note.teacherId) === String(req.teacher) && !note.deletedAt && canEditChatMessage(note.createdAt),
+    replies: note.replies.map((reply) => ({ ...reply, canEdit: String(reply.teacherId) === String(req.teacher) && !reply.deletedAt && canEditChatMessage(reply.createdAt) })),
+  })) });
 };
 
 export const createTeacherNote: RequestHandler = async (req, res) => {
-  fields(req.body, ["studentId", "body"]);
+  fields(req.body, ["studentId", "body", "imageData"]);
   const studentId = recordId(req.body.studentId);
-  const body = text(req.body.body, "Note", 2000);
+  const content = chatContent(req.body);
   await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session);
     check(context.subjectId, "Choose a subject teaching assignment", 403);
@@ -70,7 +80,7 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
           teacherId: req.teacher!,
           teacherName: context.assignment.teacherName,
           subjectName: context.assignment.subjectName ?? "Subject",
-          body,
+          ...content,
         },
       ],
       { session },
@@ -88,8 +98,8 @@ export const createTeacherNote: RequestHandler = async (req, res) => {
 };
 
 export const replyTeacherNote: RequestHandler = async (req, res) => {
-  fields(req.body, ["body"]);
-  const body = text(req.body.body, "Message", 2000);
+  fields(req.body, ["body", "imageData"]);
+  const content = chatContent(req.body);
   const note = await TeacherNote.findById(recordId(req.params.noteId));
   check(note, "Teacher conversation not found", 404);
   const context = await teachingContext(req);
@@ -98,13 +108,78 @@ export const replyTeacherNote: RequestHandler = async (req, res) => {
   check(roster.some(({ studentId }) => studentId.equals(note.studentId)), "Student unavailable in this class", 404);
   if (context.subjectId) check(context.subjectId.equals(note.subjectId) && String(req.teacher) === String(note.teacherId), "Teacher conversation unavailable", 404);
   else check(!context.subjectId, "Teacher conversation unavailable", 404);
-  note.replies.push({ teacherId: req.teacher!, teacherName: context.assignment.teacherName, body, createdAt: new Date() });
+  check(note.replies.length < 200, "This teacher conversation has reached its message limit", 409);
+  checkTeacherThreadSize(note.replies, undefined, content.imageData);
+  note.replies.push({ teacherId: req.teacher!, teacherName: context.assignment.teacherName, ...content, createdAt: new Date() });
   await note.save();
   const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId").lean();
-  publishRealtime("teacher", String(note.teacherId), { type: "teacher-note", noteId: String(note._id) });
-  if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), { type: "teacher-note", noteId: String(note._id) });
+  const event = { type: "teacher-note", noteId: String(note._id) };
+  publishRealtime("teacher", String(note.teacherId), event);
+  if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), event);
   res.status(201).json({ status: "success", data: note });
 };
+
+export function changeTeacherNote(remove = false): RequestHandler {
+  return async (req, res) => {
+    const note = await TeacherNote.findById(recordId(req.params.noteId));
+    check(note, "Teacher conversation not found", 404);
+    const context = await teachingContext(req);
+    check(context.scope.sessionId.equals(note.sessionId) && context.scope.termId.equals(note.termId) && context.scope.armId.equals(note.armId), "Teacher conversation unavailable", 404);
+    check(context.subjectId && context.subjectId.equals(note.subjectId) && String(req.teacher) === String(note.teacherId), "Only the original sender can change this message", 403);
+    check(!note.deletedAt && canEditChatMessage(note.createdAt), "Messages can only be changed within two hours", 409);
+    if (remove) {
+      fields(req.body, []);
+      note.body = "Message deleted";
+      note.imageData = null;
+      note.deletedAt = new Date();
+    } else {
+      fields(req.body, ["body", "imageData"]);
+      const content = chatContent(req.body);
+      checkTeacherThreadSize(note.replies, undefined, content.imageData);
+      note.body = content.body;
+      note.imageData = content.imageData ?? null;
+      note.editedAt = new Date();
+    }
+    await note.save();
+    const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId").lean();
+    const event = { type: "teacher-note", noteId: String(note._id) };
+    publishRealtime("teacher", String(note.teacherId), event);
+    if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), event);
+    res.json({ status: "success", data: note });
+  };
+}
+
+export function changeTeacherReply(remove = false): RequestHandler {
+  return async (req, res) => {
+    const note = await TeacherNote.findById(recordId(req.params.noteId));
+    check(note, "Teacher conversation not found", 404);
+    const context = await teachingContext(req);
+    check(context.scope.sessionId.equals(note.sessionId) && context.scope.termId.equals(note.termId) && context.scope.armId.equals(note.armId), "Teacher conversation unavailable", 404);
+    check((await teachingRoster(context)).some(({ studentId }) => studentId.equals(note.studentId)), "Student unavailable in this class", 404);
+    const reply = note.replies.id(recordId(req.params.replyId));
+    check(reply && String(reply.teacherId) === String(req.teacher), "Message not found", 404);
+    check(!reply.deletedAt && canEditChatMessage(reply.createdAt), "Messages can only be changed within two hours", 409);
+    if (remove) {
+      fields(req.body, []);
+      reply.body = "Message deleted";
+      reply.imageData = null;
+      reply.deletedAt = new Date();
+    } else {
+      fields(req.body, ["body", "imageData"]);
+      const content = chatContent(req.body);
+      checkTeacherThreadSize(note.replies, String(reply._id), content.imageData, note.imageData);
+      reply.body = content.body;
+      reply.imageData = content.imageData ?? null;
+      reply.editedAt = new Date();
+    }
+    await note.save();
+    const classTeacher = await TeacherAssignment.findOne({ ...context.scope, subjectId: null, current: true }).select("teacherId").lean();
+    const event = { type: "teacher-note", noteId: String(note._id) };
+    publishRealtime("teacher", String(note.teacherId), event);
+    if (classTeacher) publishRealtime("teacher", String(classTeacher.teacherId), event);
+    res.json({ status: "success", data: note });
+  };
+}
 
 export const openScopedStudent: RequestHandler = async (req, res) => {
   const context = await teachingContext(req);
@@ -334,12 +409,12 @@ export function classConversation(
   const thread = side === "teacher" ? teacherThread : parentThread;
   return async (req, res) => {
     if (write) {
-      fields(req.body, ["body"]);
-      const body = text(req.body.body, "Message", 2000);
+      fields(req.body, ["body", "imageData"]);
+      const content = chatContent(req.body);
       const saved = await mongoose.connection.transaction(async (session) => {
         const scope = await thread(req, session);
         const [message] = await ClassMessage.create(
-          [{ ...scope, sender: side, body }],
+          [{ ...scope, sender: side, ...content }],
           { session },
         );
         if (side === "teacher")
@@ -364,9 +439,37 @@ export function classConversation(
     const items = await ClassMessage.find(scope)
       .sort({ createdAt: -1, _id: -1 })
       .limit(100)
-      .select("sender body createdAt")
+      .select("sender body imageData createdAt editedAt deletedAt")
       .lean();
-    res.json({ status: "success", data: items.reverse() });
+    res.json({ status: "success", data: items.reverse().map((item) => ({ ...item, canEdit: item.sender === side && !item.deletedAt && canEditChatMessage(item.createdAt) })) });
+  };
+}
+
+export function changeClassMessage(side: "teacher" | "parent", remove = false): RequestHandler {
+  const thread = side === "teacher" ? teacherThread : parentThread;
+  return async (req, res) => {
+    const scope = await thread(req);
+    const message = await ClassMessage.findOne({ _id: recordId(req.params.messageId), ...scope, sender: side });
+    check(message, "Message not found", 404);
+    check(!message.deletedAt && canEditChatMessage(message.createdAt), "Messages can only be changed within two hours", 409);
+    if (remove) {
+      fields(req.body, []);
+      message.body = "Message deleted";
+      message.imageData = null;
+      message.deletedAt = new Date();
+    } else {
+      fields(req.body, ["body", "imageData"]);
+      const content = chatContent(req.body);
+      message.body = content.body;
+      message.imageData = content.imageData ?? null;
+      message.editedAt = new Date();
+    }
+    await message.save();
+    const event = { type: "class-message", thread: `${scope.studentId}:${scope.parentId}`, message };
+    publishRealtime("parent", String(scope.parentId), event);
+    const assignment = await TeacherAssignment.findById(scope.assignmentId).select("teacherId").lean();
+    if (assignment) publishRealtime("teacher", String(assignment.teacherId), event);
+    res.json({ status: "success", data: message });
   };
 }
 
@@ -456,6 +559,28 @@ export function savePushSubscription(side: "student" | "parent", remove = false)
   };
 }
 
+export function changeClassNotice(side: "student" | "parent", remove = false): RequestHandler {
+  return async (req, res) => {
+    const id = recordId(req.params.id);
+    const actorId = side === "student" ? req.student! : req.parent!;
+    const notice = await ClassNotice.findOne({
+      _id: id,
+      ...(side === "student" ? { studentIds: actorId, audience: { $in: ["students", "both"] } } : { parentIds: actorId, audience: { $in: ["parents", "both"] } }),
+    });
+    check(notice, "Notification not found", 404);
+    if (remove) {
+      const field = side === "student" ? "deletedByStudentIds" : "deletedByParentIds";
+      await ClassNotice.updateOne({ _id: id }, { $addToSet: { [field]: actorId } });
+      res.status(204).end();
+      return;
+    }
+    fields(req.body, []);
+    const field = side === "student" ? "readByStudentIds" : "readByParentIds";
+    await ClassNotice.updateOne({ _id: id }, { $addToSet: { [field]: actorId } });
+    res.json({ status: "success" });
+  };
+}
+
 export function readClassNotices(
   side: "teacher" | "student" | "parent",
 ): RequestHandler {
@@ -488,8 +613,8 @@ export function readClassNotices(
       termId: school.activeTermId,
       studentIds: { $in: studentIds },
       ...(side === "parent"
-        ? { audience: { $in: ["parents", "both"] }, parentIds: req.parent! }
-        : { audience: { $in: ["students", "both"] } }),
+        ? { audience: { $in: ["parents", "both"] }, parentIds: req.parent!, deletedByParentIds: { $ne: req.parent! } }
+        : { audience: { $in: ["students", "both"] }, deletedByStudentIds: { $ne: req.student! } }),
     })
       .sort({ createdAt: -1 })
       .limit(100)
@@ -508,6 +633,7 @@ export function readClassNotices(
         title,
         body,
         createdAt,
+        isRead: notices.find((item) => item._id.equals(_id))?.[side === "student" ? "readByStudentIds" : "readByParentIds"].some((id) => id.equals(side === "student" ? req.student! : req.parent!)) ?? false,
       }));
     res.json({ status: "success", data });
   };

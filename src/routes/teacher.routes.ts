@@ -42,6 +42,9 @@ import {
   readClassNotices,
   readTeacherNotes,
   replyTeacherNote,
+  changeClassMessage,
+  changeTeacherNote,
+  changeTeacherReply,
 } from "../controllers/class-communication.controller.js";
 import {
   approveClassLink,
@@ -97,6 +100,10 @@ router.patch(`${activities}/promotions/:enrollmentId`, saveTeacherPromotion);
 router.get(`${activities}/notes`, readTeacherNotes);
 router.post(`${activities}/notes`, createTeacherNote);
 router.post(`${activities}/notes/:noteId/replies`, replyTeacherNote);
+router.patch(`${activities}/notes/:noteId`, changeTeacherNote());
+router.delete(`${activities}/notes/:noteId`, changeTeacherNote(true));
+router.patch(`${activities}/notes/:noteId/replies/:replyId`, changeTeacherReply());
+router.delete(`${activities}/notes/:noteId/replies/:replyId`, changeTeacherReply(true));
 router.get(`${activities}/students/:studentId`, openScopedStudent);
 router.get(`${activities}/contacts`, listClassContacts);
 router.get(
@@ -107,6 +114,8 @@ router.post(
   `${activities}/messages/:studentId/:parentId`,
   classConversation("teacher", true),
 );
+router.patch(`${activities}/messages/:studentId/:parentId/:messageId`, changeClassMessage("teacher"));
+router.delete(`${activities}/messages/:studentId/:parentId/:messageId`, changeClassMessage("teacher", true));
 router.get(`${activities}/notices`, readClassNotices("teacher"));
 router.post(`${activities}/notices`, createClassNotice);
 

@@ -104,7 +104,7 @@ app.use(
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
-app.use("/api", express.json({ limit: "100kb" }));
+app.use("/api", express.json({ limit: "4mb" }));
 app.use("/api", compression());
 app.use("/api", cookieParser());
 app.use("/api", express.urlencoded({ extended: false, limit: "100kb" }));
