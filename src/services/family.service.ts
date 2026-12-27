@@ -7,7 +7,7 @@ import { check, email, fields, text } from "../helpers/platform.js";
 export const studentSummary =
   "firstName lastName class department StudentID studentID status";
 export const linkableStudentStatuses = ["active", "suspended"] as const;
-export const linkedStudentStatuses = [...linkableStudentStatuses, "pending"] as const;
+export const linkedStudentStatuses = ["active", "suspended", "pending", "graduated", "transferred"] as const;
 
 export function recordId(value: unknown) {
   check(mongoose.isObjectIdOrHexString(value), "Invalid account ID");
@@ -51,7 +51,9 @@ export async function reserveGuardianSlot(
   allowPending = false,
 ) {
   // Updating this student serializes simultaneous claims across different parents.
-  const roster = allowPending ? linkedStudentStatuses : linkableStudentStatuses;
+  const roster = allowPending
+    ? ([...linkableStudentStatuses, "pending"] as const)
+    : linkableStudentStatuses;
   const student = await Student.findOneAndUpdate(
     { _id: studentId, status: { $in: roster } },
     { $inc: { familyLinkRevision: 1 } },

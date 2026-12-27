@@ -12,7 +12,7 @@ import { studentOffering } from "./student-subjects.controller.js";
 
 async function allowedStudent(studentId: ReturnType<typeof recordId>, parentId?: ReturnType<typeof recordId>) {
   if (parentId) check(await Parent.exists({ _id: parentId, status: "active", children: studentId }), "This child is not linked to your account", 403);
-  const student = await Student.findOne({ _id: studentId, status: { $in: ["active", "suspended"] } }).select("firstName lastName email StudentID studentID dateOfBirth gender address phone class department profilePhoto status contact secondContact").lean();
+  const student = await Student.findOne({ _id: studentId, status: { $in: ["active", "suspended", "graduated", "transferred"] } }).select("firstName lastName email StudentID studentID dateOfBirth gender address phone class department profilePhoto status contact secondContact").lean();
   check(student, "Student unavailable", 404);
   return student;
 }

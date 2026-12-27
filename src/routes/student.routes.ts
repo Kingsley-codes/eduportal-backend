@@ -12,7 +12,7 @@ import {
   registrationLimiter,
   applicationStatusLimiter,
 } from "../middleware/rateLimit.js";
-import { studentAuthenticate, studentReadOnlyAuthenticate } from "../middleware/authenticationMiddleware.js";
+import { studentActiveAuthenticate, studentAuthenticate, studentReadOnlyAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
   readStudentSubjects,
   saveStudentSubjects,
@@ -47,7 +47,7 @@ router.post(
 );
 router.get("/fees", studentReadOnlyAuthenticate, listOwnFeeAssessments);
 router.post("/fees/payments", studentAuthenticate, initializeStudentPayment);
-router.get("/fees/payments/:reference/verify", studentAuthenticate, verifyStudentPayment);
+router.get("/fees/payments/:reference/verify", studentActiveAuthenticate, verifyStudentPayment);
 router.get("/profile", studentReadOnlyAuthenticate, (req, res, next) => {
   req.params.studentId = String(req.student);
   return childProfile()(req, res, next);

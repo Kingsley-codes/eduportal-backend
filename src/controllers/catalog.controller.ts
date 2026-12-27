@@ -36,7 +36,7 @@ export const catalog: RequestHandler = async (_req, res) => {
     school,
     approvedFeeTermIds,
   ] = await Promise.all([
-    ClassLevel.find().sort({ name: 1 }).lean(),
+    ClassLevel.find().sort({ rank: 1, name: 1 }).lean(),
     ClassArm.find().sort({ name: 1 }).lean(),
     Department.find().sort({ name: 1 }).lean(),
     Subject.find().sort({ name: 1 }).lean(),
@@ -105,7 +105,7 @@ async function updateClassDepartments(
 export function saveCatalog(kind: Kind): RequestHandler {
   return async (req, res) => {
     const extras = {
-      levels: ["usesDepartments"],
+      levels: ["usesDepartments", "rank"],
       classes: ["levelId", "departmentId"],
       departments: ["levelIds"],
       subjects: ["code"],
@@ -131,6 +131,13 @@ export function saveCatalog(kind: Kind): RequestHandler {
           "Specify whether this level uses departments",
         );
         const { usesDepartments } = req.body;
+        const rank = req.body.rank;
+        check(Number.isSafeInteger(rank) && rank > 0, "Enter a positive whole-number class level order");
+        check(
+          !(await ClassLevel.exists({ _id: { $ne: id }, rank }).session(session)),
+          "Another class level already uses this order",
+          409,
+        );
         if (
           before &&
           "usesDepartments" in before &&
@@ -146,7 +153,7 @@ export function saveCatalog(kind: Kind): RequestHandler {
             409,
           );
         }
-        extra = { usesDepartments };
+        extra = { usesDepartments, rank };
       } else if (kind === "classes") {
         const levelId = recordId(req.body.levelId);
         const previousLevel =

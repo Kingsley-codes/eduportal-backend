@@ -64,7 +64,7 @@ export function createAuthHandlers(principal: PrincipalType): AuthHandlers {
         return;
       }
 
-      const accessError = userAccessError(account);
+      const accessError = userAccessError(account, true);
       if (accessError) {
         res.status(403).json(accessError);
         return;
@@ -173,7 +173,7 @@ export function createAuthHandlers(principal: PrincipalType): AuthHandlers {
         res.status(401).json({ status: "fail", code: "SESSION_INVALIDATED", message: "Your session has expired. Please sign in again." });
         return;
       }
-      const accessError = userAccessError(account);
+      const accessError = userAccessError(account, true);
       if (accessError) {
         clearRefreshCookie();
         res.status(403).json(accessError);

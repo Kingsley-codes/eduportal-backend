@@ -258,8 +258,8 @@ test("audit IDs use the short staff ID format and backfill preserves matching ID
 });
 
 test("creating fee drafts for multiple levels saves all or none", async () => {
-  const first = await ClassLevel.create({ name: "JSS 1", key: "jss 1" });
-  const second = await ClassLevel.create({ name: "JSS 2", key: "jss 2" });
+  const first = await ClassLevel.create({ name: "JSS 1", key: "jss 1", rank: 10 });
+  const second = await ClassLevel.create({ name: "JSS 2", key: "jss 2", rank: 20 });
   const start = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const end = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const session = await AcademicSession.create({
@@ -302,7 +302,7 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   const today = schoolDate(timezone);
   const yesterday = schoolDate(timezone, new Date(Date.now() - 86400000));
   const deadline = schoolDate(timezone, new Date(Date.now() + 86400000));
-  const level = await ClassLevel.create({ name: "JSS 1", key: "jss 1" });
+  const level = await ClassLevel.create({ name: "JSS 1", key: "jss 1", rank: 10 });
   const arm = await ClassArm.create({ name: "Blue", key: "blue", levelId: level._id });
   const year = await AcademicSession.create({
     name: "School year", key: "school year", start: yesterday, end: deadline,

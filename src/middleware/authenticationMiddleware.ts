@@ -7,14 +7,22 @@ import Parent from "../models/parent.model.js";
 import type { Types } from "mongoose";
 
 export type AccountStatus =
-  "active" | "pending" | "suspended" | "expelled" | "resigned";
+  "active" | "pending" | "suspended" | "expelled" | "graduated" | "transferred" | "resigned";
 
 export interface AccountAccess {
   status: AccountStatus;
 }
 
-export function userAccessError(user: AccountAccess) {
-  if (user.status === "suspended") {
+export function userAccessError(user: AccountAccess, allowSuspended = false) {
+  if (["suspended", "graduated", "transferred"].includes(user.status)) {
+    if (allowSuspended) return null;
+    if (user.status === "graduated" || user.status === "transferred") {
+      return {
+        status: "fail",
+        code: "ACCOUNT_READ_ONLY",
+        message: "Your account is read-only because you are no longer enrolled at this school.",
+      };
+    }
     return {
       status: "fail",
       code: "ACCOUNT_SUSPENDED",
@@ -117,7 +125,9 @@ function createAuthMiddleware(
       }
 
       // 5. Check account status
-      const accessError = allowSuspendedRead && currentUser.status === "suspended"
+      const accessError = allowSuspendedRead &&
+        ["suspended", "graduated", "transferred"].includes(currentUser.status) &&
+        (req.method === "GET" || req.path.endsWith("/logout"))
         ? null
         : userAccessError(currentUser);
 
@@ -141,9 +151,15 @@ function createAuthMiddleware(
 export const studentAuthenticate: RequestHandler = createAuthMiddleware(
   "student",
   (id) => studentForAuthentication(id),
+  true,
 );
 
-/** Suspended students retain GET access to their own read-only school records. */
+export const studentActiveAuthenticate: RequestHandler = createAuthMiddleware(
+  "student",
+  (id) => studentForAuthentication(id),
+);
+
+/** Suspended, graduated, and transferred students retain GET access to their own records. */
 export const studentReadOnlyAuthenticate: RequestHandler = createAuthMiddleware(
   "student",
   (id) => studentForAuthentication(id),
@@ -166,17 +182,26 @@ async function studentForAuthentication(id: string) {
 export const teacherAuthenticate: RequestHandler = createAuthMiddleware(
   "teacher",
   (id) => Teacher.findById(id).select("_id status +sessionVersion"),
+  true,
 );
 
 // Parent authentication
 export const parentAuthenticate: RequestHandler = createAuthMiddleware(
   "parent",
   (id) => Parent.findById(id).select("_id status +sessionVersion"),
+  true,
 );
 
 export const adminAuthenticate: RequestHandler = createAuthMiddleware(
   "admin",
   (id) => Admin.findById(id).select("_id status +sessionVersion"),
+  true,
+);
+
+/** Strict authentication for GET endpoints that also perform a mutation. */
+export const parentActiveAuthenticate: RequestHandler = createAuthMiddleware(
+  "parent",
+  (id) => Parent.findById(id).select("_id status +sessionVersion"),
 );
 
 export function requireRole(allowedRoles: string[]) {
@@ -198,7 +223,7 @@ export function requireRole(allowedRoles: string[]) {
         });
       }
 
-      const accessError = userAccessError(user);
+      const accessError = userAccessError(user, req.method === "GET");
       if (accessError) {
         return res.status(403).json(accessError);
       }

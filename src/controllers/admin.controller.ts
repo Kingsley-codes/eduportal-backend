@@ -3,9 +3,10 @@ import { v2 as cloudinary } from "cloudinary";
 import { configurePrivateMedia } from "../services/media.service.js";
 import { updateOwnProfile } from "../services/profile.service.js";
 import mongoose from "mongoose";
-import { EmailJob, StatusHistory } from "../models/platform.model.js";
+import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import Admin from "../models/admin.model.js";
+import { ClassLevel, Enrollment } from "../models/academics.model.js";
 import type { PrincipalType } from "../helpers/jwtHelper.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import {
@@ -215,8 +216,17 @@ export function updateAccount(
         account.role === "superadmin";
       if (req.body.status !== undefined) {
         check(
-          ["active", "suspended", "expelled"].includes(req.body.status),
+          ["active", "suspended", "expelled", "graduated", "transferred"].includes(req.body.status),
           "Invalid status",
+        );
+        check(
+          category === "student" || !["graduated", "transferred"].includes(req.body.status),
+          "Graduated and transferred statuses are only for students",
+        );
+        check(
+          category !== "student" || !["graduated", "transferred"].includes(account.status),
+          "Graduated and transferred student records are read-only",
+          409,
         );
         check(
           account.status !== "expelled",
@@ -235,6 +245,17 @@ export function updateAccount(
           "A pending account must complete its invitation before suspension",
           409,
         );
+        if (req.body.status === "graduated") {
+          const school = await School.findById("school").select("activeSessionId").session(session).lean();
+          let currentLevelId = category === "student" ? account.get("levelId") as mongoose.Types.ObjectId | undefined : undefined;
+          if (!currentLevelId && school?.activeSessionId && category === "student") {
+            const enrollment = await Enrollment.findOne({ sessionId: school.activeSessionId, studentId: account._id }).select("levelId").session(session).lean();
+            currentLevelId = enrollment?.levelId;
+          }
+          const levels = await ClassLevel.find({ active: true }).sort({ rank: -1, _id: -1 }).session(session).lean();
+          check(levels.length >= 2 && levels.every((level) => Number.isSafeInteger(level.rank)), "Configure an order for every active class level before graduating a student", 409);
+          check(currentLevelId && levels.slice(0, 2).some((level) => level._id.equals(currentLevelId!)), "Only students in one of the two highest class levels can graduate", 409);
+        }
         account.status = req.body.status;
         if (category === "student") {
           if (req.body.status === "suspended" && req.body.suspendedUntil) {
@@ -244,12 +265,23 @@ export function updateAccount(
           } else {
             account.set("suspendedUntil", null);
           }
+          if (req.body.status === "graduated" || req.body.status === "transferred") {
+            account.set("class", undefined);
+            account.set("levelId", undefined);
+            account.set("armId", undefined);
+            account.set("department", undefined);
+          }
         }
       }
       if (req.body.role !== undefined) {
         check(
           category === "admin" && roles.includes(req.body.role),
           "Invalid administrator role",
+        );
+        check(
+          String(account._id) !== String(req.admin),
+          "Super Admins cannot change their own administrator role",
+          403,
         );
         account.role = req.body.role;
       }
@@ -304,7 +336,7 @@ export function updateAccount(
         ],
         { session },
       );
-      return { status: account.status, __v: account.__v };
+      return { status: account.status, role: account.role, __v: account.__v };
     });
     res.json({
       status: "success",

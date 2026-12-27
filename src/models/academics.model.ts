@@ -20,11 +20,13 @@ const level = new Schema(
   {
     ...named,
     usesDepartments: { type: Boolean, default: false },
+    rank: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
     revision: { type: Number, default: 0, select: false },
   },
   { timestamps: true },
 );
 level.index({ key: 1 }, { unique: true });
+level.index({ rank: 1 }, { unique: true, partialFilterExpression: { rank: { $type: "number" } } });
 export const ClassLevel = model("ClassLevel", level);
 
 const arm = new Schema(

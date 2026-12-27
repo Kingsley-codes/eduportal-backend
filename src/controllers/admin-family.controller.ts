@@ -59,7 +59,7 @@ export function listFamilyAccounts(category: Category): RequestHandler {
     const filter: Record<string, unknown> = {};
     if (req.query.status) {
       check(
-        ["active", "pending", "suspended", "expelled"].includes(
+        ["active", "pending", "suspended", "expelled", "graduated", "transferred"].includes(
           String(req.query.status),
         ),
         "Invalid status",
@@ -77,9 +77,10 @@ export function listFamilyAccounts(category: Category): RequestHandler {
         const level = await ClassLevel.findById(id).select("name").lean();
         check(level, "Choose a class level");
         const classMatch = [
-          { levelId: id },
+          { levelId: id, status: { $in: ["active", "suspended"] } },
           {
             levelId: null,
+            status: { $in: ["active", "suspended"] },
             class: new RegExp(`^${escapeRegex(level.name)}$`, "i"),
           },
         ];
@@ -104,8 +105,8 @@ export function listFamilyAccounts(category: Category): RequestHandler {
               })
             : [];
           filter.$or = [
-            { _id: { $in: students } },
-            { levelId: id, armId: { $in: arms } },
+            { _id: { $in: students }, status: { $in: ["active", "suspended"] } },
+            { levelId: id, armId: { $in: arms }, status: { $in: ["active", "suspended"] } },
           ];
         } else {
           filter.$or = classMatch;

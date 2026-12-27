@@ -39,7 +39,7 @@ import {
   searchFeeStudents,
   saveFee,
 } from "../controllers/admin-fees.controller.js";
-import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, reversePayment } from "../controllers/payments.controller.js";
+import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, verifyAdminPayment } from "../controllers/payments.controller.js";
 import { adminTicketMessage, changeTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
 
 const router: Router = Router();
@@ -159,10 +159,10 @@ router.post("/support-tickets/:id/resolve", adminAuthenticate, supportStaff, res
 
 router.use("/fees", adminAuthenticate, finance);
 router.get("/fees/ledger", listFinanceLedger);
+router.post("/fees/payments/verify", verifyAdminPayment);
 router.post("/fees/payments/manual", recordManualPayment);
 router.post("/fees/refunds/online", initiateOnlineRefund);
 router.post("/fees/refunds/manual", recordManualRefund);
-router.post("/fees/reversals", reversePayment);
 router.post("/fees/refunds/:id/refresh", refreshRefundStatus);
 router.get("/fees", listFees);
 router.get("/fees/students/search", searchFeeStudents);

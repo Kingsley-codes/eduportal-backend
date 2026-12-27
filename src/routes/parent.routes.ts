@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { parentAuthenticate } from "../middleware/authenticationMiddleware.js";
+import { parentActiveAuthenticate, parentAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
   listOwnChildren,
   listOwnFeeAssessments,
@@ -28,7 +28,7 @@ router.get("/children", parentAuthenticate, listOwnChildren);
 router.get("/fees", parentAuthenticate, listOwnFeeAssessments);
 router.get("/fees/:assessmentId/ledger", parentAuthenticate, parentFeeLedger);
 router.post("/fees/payments", parentAuthenticate, initializePayment);
-router.get("/fees/payments/:reference/verify", parentAuthenticate, verifyOwnPayment);
+router.get("/fees/payments/:reference/verify", parentActiveAuthenticate, verifyOwnPayment);
 router.get("/children/:studentId/profile", parentAuthenticate, childProfile(true));
 router.get("/children/:studentId/attendance", parentAuthenticate, childAttendance(true));
 router.get("/children/:studentId/assignments", parentAuthenticate, childAssignments(true));

@@ -141,7 +141,7 @@ const ledgerEntry = new Schema(
     parentId: { type: objectId, default: null },
     kind: {
       type: String,
-      enum: ["online", "cash", "transfer", "refund", "reversal", "adjustment"],
+      enum: ["online", "cash", "transfer", "refund"],
       required: true,
     },
     amountKobo: { type: Number, required: true, validate: Number.isSafeInteger },

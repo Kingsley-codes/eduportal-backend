@@ -108,6 +108,7 @@ async function assessmentBalance(
 async function requireParentChild(
   parentId: mongoose.Types.ObjectId,
   studentId: mongoose.Types.ObjectId,
+  allowHistorical = false,
 ) {
   check(
     await Parent.exists({
@@ -121,7 +122,9 @@ async function requireParentChild(
   check(
     await Student.exists({
       _id: studentId,
-      status: { $in: ["active", "suspended"] },
+      status: { $in: allowHistorical
+        ? ["active", "suspended", "graduated", "transferred"]
+        : ["active", "suspended"] },
     }),
     "Student unavailable",
     404,
@@ -270,7 +273,7 @@ export const initializeStudentPayment: RequestHandler = async (req, res) => {
   }
 };
 
-async function verifyFlutterwave(txId: string, expectedRef?: string) {
+async function fetchFlutterwaveTransaction(txId: string) {
   const response = await fetch(
     `${gateway}/transactions/${encodeURIComponent(txId)}/verify`,
     {
@@ -288,7 +291,11 @@ async function verifyFlutterwave(txId: string, expectedRef?: string) {
     result.message ?? "Payment verification failed",
     502,
   );
-  const data = result.data;
+  return result.data;
+}
+
+async function verifyFlutterwave(txId: string, expectedRef?: string) {
+  const data = await fetchFlutterwaveTransaction(txId);
   check(
     data.status === "successful" && data.currency === "NGN",
     "Payment is not successful",
@@ -302,7 +309,7 @@ async function verifyFlutterwave(txId: string, expectedRef?: string) {
   return data;
 }
 
-async function settleOnlinePayment(data: Record<string, unknown>) {
+async function settleOnlinePayment(data: Record<string, unknown>, allowFailed = false) {
   const txRef = String(data.tx_ref ?? "");
   const txId = String(data.id ?? "");
   const existing = await FeeLedgerEntry.findOne({
@@ -322,7 +329,11 @@ async function settleOnlinePayment(data: Record<string, unknown>) {
     );
     check(current, "Payment record unavailable", 404);
     if (current.status === "successful") return;
-    check(current.status === "pending", "Payment is no longer pending", 409);
+    check(
+      current.status === "pending" || (allowFailed && current.status === "failed"),
+      "Payment is no longer pending",
+      409,
+    );
     const { balanceKobo } = await assessmentBalance(
       current.assessmentId,
       session,
@@ -381,6 +392,67 @@ export const verifyStudentPayment: RequestHandler = async (req, res) => {
   }
   const current = await FeeLedgerEntry.findById(entry._id).lean();
   res.json({ status: "success", data: { status: current?.status, receipt: current } });
+};
+
+export const verifyAdminPayment: RequestHandler = async (req, res) => {
+  fields(req.body, ["transactionId"]);
+  const transactionId = text(req.body.transactionId, "Flutterwave transaction ID", 100);
+  const data = await fetchFlutterwaveTransaction(transactionId);
+  const providerStatus = String(data.status ?? "unknown");
+  const providerReference = typeof data.tx_ref === "string" ? data.tx_ref : undefined;
+  const isSuccessful = providerStatus === "successful" && data.currency === "NGN";
+
+  if (!isSuccessful) {
+    const ledger = providerReference
+      ? await FeeLedgerEntry.findOne({ txRef: providerReference, provider: "flutterwave" }).lean()
+      : null;
+    res.json({
+      status: "success",
+      data: {
+        transaction: {
+          id: data.id,
+          reference: providerReference,
+          status: providerStatus,
+          currency: data.currency,
+          amount: data.amount,
+          chargedAmount: data.charged_amount,
+          message: data.processor_response ?? data.status ?? "Flutterwave returned a transaction status.",
+        },
+        reconciliation: { matched: Boolean(ledger), updated: false, ledgerStatus: ledger?.status ?? null },
+      },
+    });
+    return;
+  }
+
+  const ledger = providerReference
+    ? await FeeLedgerEntry.findOne({ txRef: providerReference, provider: "flutterwave" }).lean()
+    : null;
+  let reconciled = false;
+  if (ledger && ledger.status !== "successful") {
+    await settleOnlinePayment(data, true);
+    reconciled = true;
+  }
+  const current = ledger ? await FeeLedgerEntry.findById(ledger._id).lean() : null;
+  res.json({
+    status: "success",
+    data: {
+      transaction: {
+        id: data.id,
+        reference: providerReference,
+        status: providerStatus,
+        currency: data.currency,
+        amount: data.amount,
+        chargedAmount: data.charged_amount,
+        message: data.processor_response ?? "Transaction verified successfully.",
+      },
+      reconciliation: {
+        matched: Boolean(ledger),
+        updated: reconciled,
+        ledgerStatus: current?.status ?? null,
+        ledgerEntryId: ledger?._id ?? null,
+      },
+    },
+  });
 };
 
 export const flutterwaveWebhook: RequestHandler = async (req, res) => {
@@ -641,7 +713,7 @@ export const parentFeeLedger: RequestHandler = async (req, res) => {
   const assessmentId = recordId(req.params.assessmentId);
   const { assessment, entries, paidKobo, balanceKobo } =
     await assessmentBalance(assessmentId);
-  await requireParentChild(req.parent!, assessment.studentId);
+  await requireParentChild(req.parent!, assessment.studentId, true);
   res.json({
     status: "success",
     data: { assessment, entries, paidKobo, balanceKobo },
@@ -669,12 +741,13 @@ async function adminRefund(
   );
   const siblings = await FeeLedgerEntry.find({
     linkedEntryId: originalId,
-    kind: { $in: ["refund", "reversal"] },
     status: { $in: ["pending", "successful"] },
   }).lean();
+  const allocated = siblings
+    .filter((item) => ["refund", "reversal"].includes(String(item.kind)))
+    .reduce((sum, item) => sum + item.amountKobo, 0);
   const refundable =
-    original.amountKobo -
-    siblings.reduce((sum, item) => sum + item.amountKobo, 0);
+    original.amountKobo - allocated;
   check(
     amountKobo <= refundable,
     "Refund exceeds the remaining refundable amount",
@@ -770,70 +843,6 @@ export const initiateOnlineRefund: RequestHandler = async (req, res) => {
 
 export const recordManualRefund: RequestHandler = async (req, res) => {
   const entry = await adminRefund(req, false);
-  res.status(201).json({ status: "success", data: entry });
-};
-
-export const reversePayment: RequestHandler = async (req, res) => {
-  fields(req.body, ["entryId", "amountKobo", "reason"]);
-  const originalId = recordId(req.body.entryId);
-  const amountKobo = req.body.amountKobo;
-  check(
-    Number.isSafeInteger(amountKobo) && amountKobo > 0,
-    "Enter a positive whole amount in kobo",
-  );
-  const reason = text(req.body.reason, "Reason", 500);
-  const entry = await mongoose.connection.transaction(async (session) => {
-    const original = await FeeLedgerEntry.findById(originalId)
-      .session(session)
-      .lean();
-    check(
-      original?.status === "successful" &&
-        ["online", "cash", "transfer"].includes(original.kind),
-      "Successful payment not found",
-      404,
-    );
-    const prior = await FeeLedgerEntry.find({
-      linkedEntryId: originalId,
-      kind: { $in: ["refund", "reversal"] },
-      status: { $in: ["pending", "successful"] },
-    })
-      .session(session)
-      .lean();
-    check(
-      amountKobo <=
-        original.amountKobo -
-          prior.reduce((sum, item) => sum + item.amountKobo, 0),
-      "Reversal exceeds remaining payment",
-      409,
-    );
-    const [saved] = await FeeLedgerEntry.create(
-      [
-        {
-          studentId: original.studentId,
-          assessmentId: original.assessmentId,
-          ...(original.parentId ? { parentId: original.parentId } : {}),
-          kind: "reversal",
-          amountKobo,
-          provider: "manual",
-          status: "successful",
-          linkedEntryId: originalId,
-          reason,
-          actorId: req.admin!,
-          verifiedAt: new Date(),
-        },
-      ],
-      { session },
-    );
-    await audit(
-      session,
-      req.admin!,
-      "fee payment reversed",
-      "fee ledger entry",
-      saved!._id,
-      { originalId, amountKobo, reason },
-    );
-    return saved;
-  });
   res.status(201).json({ status: "success", data: entry });
 };
 
