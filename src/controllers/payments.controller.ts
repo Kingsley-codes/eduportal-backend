@@ -1,16 +1,30 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
-import { check, fields, text } from "../helpers/platform.js";
+import { check, fields, text, encrypt } from "../helpers/platform.js";
 import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import { Transaction } from "../models/transaction.model.js";
 import { audit } from "../services/academics.service.js";
 import { recordId } from "../services/family.service.js";
+import { EmailJob } from "../models/platform.model.js";
 
 const gateway = "https://api.flutterwave.com/v3";
 type Entry = { kind: string; status: string; amountKobo: number };
+
+async function queuePaymentReceipts(entry: { _id: mongoose.Types.ObjectId; studentId: mongoose.Types.ObjectId; assessmentId: mongoose.Types.ObjectId; amountKobo: number; kind: string; txRef?: string | null; providerReference?: string | null; verifiedAt?: Date | null; createdAt: Date }) {
+  const [student, parents, assessment] = await Promise.all([
+    Student.findById(entry.studentId).select("firstName email").lean(),
+    Parent.find({ children: entry.studentId, status: "active" }).select("firstName email").lean(),
+    FeeAssessment.findById(entry.assessmentId).select("sessionName termName className").lean(),
+  ]);
+  if (!student) return;
+  const receiptNumber = `EPR-${String(entry._id).slice(-10).toUpperCase()}`;
+  const detail = `Receipt ${receiptNumber}\nStudent: ${student.firstName}\nAssessment: ${assessment?.className ?? "School"} · ${assessment?.sessionName ?? ""} ${assessment?.termName ?? ""}\nAmount paid: NGN ${(entry.amountKobo / 100).toLocaleString("en-NG", { minimumFractionDigits: 2 })}\nMethod: ${entry.kind}\nReference: ${entry.providerReference ?? entry.txRef ?? String(entry._id)}\nPaid: ${(entry.verifiedAt ?? entry.createdAt).toISOString()}`;
+  const recipients = [{ accountId: student._id, category: "student", to: student.email, name: student.firstName }, ...parents.map((parent) => ({ accountId: parent._id, category: "parent", to: parent.email, name: parent.firstName }))];
+  await EmailJob.insertMany(recipients.map((recipient) => ({ accountId: recipient.accountId, category: recipient.category, to: recipient.to, subject: `Payment receipt ${receiptNumber}`, encryptedBody: encrypt(`Hello ${recipient.name},\n\nYour school fee payment was successful. Keep this receipt for your records.\n\n${detail}\n\nYou can view and print a PDF receipt from your EduPortal payment history.`) })));
+}
 
 async function syncTransaction(entry: {
   _id: mongoose.Types.ObjectId;
@@ -323,12 +337,12 @@ async function settleOnlinePayment(data: Record<string, unknown>, allowFailed = 
     "Verified amount does not match the payment",
     409,
   );
-  await mongoose.connection.transaction(async (session) => {
+  const justSettled = await mongoose.connection.transaction(async (session) => {
     const current = await FeeLedgerEntry.findOne({ _id: existing._id }).session(
       session,
     );
     check(current, "Payment record unavailable", 404);
-    if (current.status === "successful") return;
+    if (current.status === "successful") return false;
     check(
       current.status === "pending" || (allowFailed && current.status === "failed"),
       "Payment is no longer pending",
@@ -352,9 +366,13 @@ async function settleOnlinePayment(data: Record<string, unknown>, allowFailed = 
       flwRef: data.flw_ref,
     };
     await current.save({ session });
+    return true;
   });
   const settled = await FeeLedgerEntry.findById(existing._id).lean();
-  if (settled) await syncTransaction(settled);
+  if (settled) {
+    await syncTransaction(settled);
+    if (justSettled) await queuePaymentReceipts(settled);
+  }
   return existing._id;
 }
 
@@ -706,6 +724,8 @@ export const recordManualPayment: RequestHandler = async (req, res) => {
     await syncTransaction(saved!.toObject(), payer, session);
     return saved;
   });
+  check(entry, "Payment could not be saved", 500);
+  await queuePaymentReceipts(entry.toObject());
   res.status(201).json({ status: "success", data: entry });
 };
 

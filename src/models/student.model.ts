@@ -111,7 +111,7 @@ const studentSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["active", "pending", "suspended", "expelled", "graduated", "transferred"],
+      enum: ["active", "pending", "rejected", "suspended", "expelled", "graduated", "transferred"],
       default: "pending",
     },
     suspendedUntil: { type: Date, default: null },

@@ -59,7 +59,7 @@ export function listFamilyAccounts(category: Category): RequestHandler {
     const filter: Record<string, unknown> = {};
     if (req.query.status) {
       check(
-        ["active", "pending", "suspended", "expelled", "graduated", "transferred"].includes(
+          ["active", "pending", "rejected", "suspended", "expelled", "graduated", "transferred"].includes(
           String(req.query.status),
         ),
         "Invalid status",
@@ -334,7 +334,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const extras =
       category === "student"
         ? "class department dateOfBirth gender previousSchool address contact secondContact studentID profilePhoto +password"
-        : "children pendingChildren";
+        : "children pendingChildren profilePhoto";
     const account = await modelFor(category)
       .findById(id)
       .select(`${accountSummary} ${accountIdFields[category]} phone ${extras}`)
@@ -375,7 +375,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     ]);
     const pendingIds = new Set(pendingChildren?.map(String));
     let photoUrl: string | null = null;
-    if (category === "student" && profilePhoto?.publicId) {
+    if (profilePhoto?.publicId) {
       configurePrivateMedia();
       photoUrl = cloudinary.utils.private_download_url(
         profilePhoto.publicId,
@@ -392,11 +392,11 @@ export function familyAccountDetail(category: Category): RequestHandler {
       data: {
         account: {
           ...exposeAccountId(details, category),
+          photoUrl,
           ...(category === "student"
             ? {
                 StudentID: details.StudentID ?? studentID ?? details.customId,
                 canActivate: account.status === "pending" && Boolean(password),
-                photoUrl,
               }
             : {}),
         },
@@ -488,5 +488,41 @@ export const reviewChild: RequestHandler = async (req, res) => {
       ),
     });
   }
+  res.json({ status: "success" });
+};
+
+export const setAdminFamilyLink: RequestHandler = async (req, res) => {
+  fields(req.body, ["linked"]);
+  check(typeof req.body.linked === "boolean", "Choose whether the parent is linked");
+  const studentId = recordId(req.params.id);
+  const parentId = recordId(req.params.parentId);
+  await mongoose.connection.transaction(async (session) => {
+    const [student, parent] = await Promise.all([
+      Student.findById(studentId).session(session),
+      Parent.findById(parentId).session(session),
+    ]);
+    check(student && parent, "Student or parent account not found", 404);
+    if (req.body.linked) {
+      check(student.status !== "rejected", "Rejected students cannot be linked", 409);
+      if (!parent.children.some((id) => id.equals(studentId))) {
+        await reserveGuardianSlot(studentId, session, true);
+        parent.children.push(studentId);
+      }
+      parent.pendingChildren = parent.pendingChildren.filter((id) => !id.equals(studentId));
+    } else {
+      parent.children = parent.children.filter((id) => !id.equals(studentId));
+      parent.pendingChildren = parent.pendingChildren.filter((id) => !id.equals(studentId));
+    }
+    parent.__v += 1;
+    student.__v += 1;
+    await Promise.all([parent.save({ session }), student.save({ session })]);
+    await AuditLog.create([{
+      admin: req.admin!,
+      action: req.body.linked ? "student linked to parent" : "student unlinked from parent",
+      targetId: studentId,
+      targetType: "student",
+      details: { parentId },
+    }], { session });
+  });
   res.json({ status: "success" });
 };

@@ -163,7 +163,7 @@ export const registerStudent: RequestHandler = async (req, res) => {
   const credential = password(values.password);
   await validatePlacement(placement, null, true);
   check(
-    !(await Student.exists({ email: address })),
+    !(await Student.exists({ email: address, status: { $ne: "rejected" } })),
     "A student account already uses this email.",
     409,
   );
@@ -173,10 +173,19 @@ export const registerStudent: RequestHandler = async (req, res) => {
     await writeAcademicContext(session);
     const target = await validatePlacement(placement, session, true);
     check(
-      !(await Student.exists({ email: address }).session(session)),
+      !(await Student.exists({ email: address, status: { $ne: "rejected" } }).session(session)),
       "A student account already uses this email",
       409,
     );
+    const rejected = await Student.findOne({ email: address, status: "rejected" }).select("+password").session(session);
+    if (rejected) {
+      rejected.set({ ...details, status: "pending", password: passwordHash, levelId: target.levelId, armId: target.armId, class: target.className, department: target.departmentName, ...(photo ? { profilePhoto: { publicId: photo.publicId, format: photo.format } } : {}) });
+      rejected.__v += 1;
+      await rejected.save({ session });
+      if (photo) await MediaCleanup.deleteOne({ _id: photo.cleanupId }, { session });
+      await AuditLog.create([{ userId: rejected._id, action: "student application resubmitted", targetType: "student", targetId: rejected._id }], { session });
+      return;
+    }
     const id = new mongoose.Types.ObjectId();
     await new Student({
       ...details,

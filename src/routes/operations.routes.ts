@@ -41,6 +41,8 @@ import {
 } from "../controllers/admin-fees.controller.js";
 import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, verifyAdminPayment } from "../controllers/payments.controller.js";
 import { adminTicketMessage, changeTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
+import { createAdminNotification } from "../controllers/admin-notifications.controller.js";
+import { listAdminAttendance } from "../controllers/admin-attendance.controller.js";
 
 const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
@@ -54,6 +56,8 @@ router.patch("/settings", adminAuthenticate, superOnly, saveSettings);
 router.get("/grading-scale", adminAuthenticate, records, readGradingScale);
 router.patch("/grading-scale", adminAuthenticate, records, saveGradingScale);
 router.get("/reports", adminAuthenticate, records, listReviewReports);
+router.post("/notifications", adminAuthenticate, requireRole(["superadmin", "admissions", "records"]), createAdminNotification);
+router.get("/attendance", adminAuthenticate, requireRole(["superadmin", "records", "admissions"]), listAdminAttendance);
 router.patch("/reports/:id", adminAuthenticate, records, reviewTermReport);
 
 router.get(

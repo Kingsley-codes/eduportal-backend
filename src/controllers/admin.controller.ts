@@ -16,6 +16,7 @@ import {
   roles,
   categories,
   text,
+  encrypt,
 } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { requireEmailConfiguration } from "../services/email.service.js";
@@ -175,7 +176,12 @@ export function updateAccount(
     fields(req.body, [
       "firstName",
       "lastName",
+      "email",
       "phone",
+      "address",
+      "dateOfBirth",
+      "gender",
+      "previousSchool",
       "role",
       "status",
       "reason",
@@ -187,8 +193,8 @@ export function updateAccount(
       fixedCategory ?? (req.params.category as "admin" | "teacher");
     const isStaff = category === "admin" || category === "teacher";
     if (!isStaff) {
-      fields(req.body, ["status", "reason", "version", ...(category === "student" ? ["suspendedUntil"] : [])]);
-      check(req.body.status !== undefined, "A status is required");
+      fields(req.body, ["firstName", "lastName", "email", "phone", "address", "dateOfBirth", "gender", "previousSchool", "status", "reason", "version", ...(category === "student" ? ["suspendedUntil"] : [])]);
+      check(req.body.status !== undefined || ["firstName", "lastName", "email", "phone", "address", "dateOfBirth", "gender", "previousSchool"].some((key) => req.body[key] !== undefined), "Provide a profile change or status");
     }
 
     check(
@@ -196,7 +202,9 @@ export function updateAccount(
       "A record version is required",
     );
 
-    const reason = text(req.body.reason, "Reason", 500);
+    const reason = req.body.reason === undefined
+      ? "Profile details updated"
+      : text(req.body.reason, "Reason", 500);
 
     const updated = await mongoose.connection.transaction(async (session) => {
       const Model = modelFor(category);
@@ -216,7 +224,7 @@ export function updateAccount(
         account.role === "superadmin";
       if (req.body.status !== undefined) {
         check(
-          ["active", "suspended", "expelled", "graduated", "transferred"].includes(req.body.status),
+          ["active", "rejected", "suspended", "expelled", "graduated", "transferred"].includes(req.body.status),
           "Invalid status",
         );
         check(
@@ -229,8 +237,18 @@ export function updateAccount(
           409,
         );
         check(
+          req.body.status !== "rejected" || (category === "student" && account.status === "pending"),
+          "Only pending student applications can be rejected",
+          409,
+        );
+        check(
           account.status !== "expelled",
           "Expelled accounts cannot be reinstated",
+          409,
+        );
+        check(
+          category !== "student" || account.status !== "rejected" || req.body.status === "rejected",
+          "Rejected students must reapply before their account can be activated",
           409,
         );
         check(
@@ -301,9 +319,27 @@ export function updateAccount(
         );
         check(survivor, "Keep at least one active Super Admin", 409);
       }
-      for (const key of ["firstName", "lastName", "phone"] as const)
+      for (const key of ["firstName", "lastName"] as const)
         if (req.body[key] !== undefined)
           account[key] = text(req.body[key], key);
+      if (req.body.email !== undefined) account.email = email(req.body.email);
+      if (req.body.phone !== undefined) {
+        const phone = typeof req.body.phone === "string" ? req.body.phone.trim() : "";
+        if (phone) check(/^[+()\d\s.-]{7,25}$/.test(phone), "Enter a valid phone number");
+        account.set("phone", phone || undefined);
+      }
+      if (req.body.address !== undefined) account.set("address", text(req.body.address, "Address", 300));
+      if (req.body.previousSchool !== undefined && category === "student") account.set("previousSchool", text(req.body.previousSchool, "Previous school", 200));
+      if (req.body.gender !== undefined && category === "student") {
+        check(["male", "female"].includes(req.body.gender), "Choose a valid gender");
+        account.set("gender", req.body.gender);
+      }
+      if (req.body.dateOfBirth !== undefined && category === "student") {
+        const birthday = text(req.body.dateOfBirth, "Date of birth", 10);
+        const date = new Date(`${birthday}T00:00:00.000Z`);
+        check(/^\d{4}-\d{2}-\d{2}$/.test(birthday) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === birthday && date < new Date(), "Enter a valid date of birth");
+        account.set("dateOfBirth", date);
+      }
       account.sessionVersion += 1;
       account.__v += 1;
       await account.save({ session });
@@ -336,12 +372,22 @@ export function updateAccount(
         ],
         { session },
       );
-      return { status: account.status, role: account.role, __v: account.__v };
+      return { status: account.status, role: account.role, __v: account.__v, email: account.email, firstName: account.firstName, previousStatus: before };
     });
+    if (category === "student" && updated.status === "rejected" && updated.previousStatus !== "rejected") {
+      const school = await School.findById("school").select("name").lean();
+      await EmailJob.create({
+        accountId: new mongoose.Types.ObjectId(String(req.params.id)),
+        category: "student",
+        to: updated.email,
+        subject: "Update on your student application",
+        encryptedBody: encrypt(`Hello ${updated.firstName},\n\n${school?.name ?? "Your school"} has reviewed your student application and cannot approve it at this time.\n\nReason: ${reason}\n\nYou may reapply with updated information. Please contact the school office if you need help.`),
+      });
+    }
     res.json({
       status: "success",
       message: "Account updated. Existing sessions revoked.",
-      data: updated,
+      data: { status: updated.status, role: updated.role, __v: updated.__v },
     });
   };
 }
