@@ -25,6 +25,7 @@ import { recordId } from "../services/family.service.js";
 import { publishRealtime } from "../services/realtime.service.js";
 import { PushSubscription } from "../models/push-subscription.model.js";
 import { sendClassPush } from "../services/push.service.js";
+import { AccountNotification } from "../models/account-notification.model.js";
 import { canEditChatMessage, chatContent } from "../services/chat-content.js";
 import {
   classRoster,
@@ -587,6 +588,17 @@ export function changeClassNotice(side: "student" | "parent", remove = false): R
   return async (req, res) => {
     const id = recordId(req.params.id);
     const actorId = side === "student" ? req.student! : req.parent!;
+    const direct = await AccountNotification.findOne({ _id: id, accountId: actorId, category: side, deletedAt: null });
+    if (direct) {
+      if (remove) await AccountNotification.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
+      else {
+        fields(req.body, []);
+        await AccountNotification.updateOne({ _id: id }, { $set: { readAt: new Date() } });
+      }
+      if (remove) res.status(204).end();
+      else res.json({ status: "success" });
+      return;
+    }
     const notice = await ClassNotice.findOne({
       _id: id,
       ...(side === "student" ? { studentIds: actorId, audience: { $in: ["students", "both"] } } : { parentIds: actorId, audience: { $in: ["parents", "both"] } }),
@@ -611,17 +623,19 @@ export function readClassNotices(
   return async (req, res) => {
     if (side === "teacher") {
       const { scope } = await teachingContext(req, undefined, true);
-      const data = await ClassNotice.find(scope)
+      const [classNotices, directNotices] = await Promise.all([ClassNotice.find(scope)
         .sort({ createdAt: -1 })
         .limit(100)
         .select("className title body audience createdAt")
-        .lean();
+        .lean(), AccountNotification.find({ accountId: req.teacher!, category: "teacher", deletedAt: null }).sort({ createdAt: -1 }).limit(100).lean()]);
+      const data = [...classNotices, ...directNotices.map((notice) => ({ ...notice, className: "School", audience: "Direct", isRead: Boolean(notice.readAt) }))].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 100);
       res.json({ status: "success", data });
       return;
     }
     const school = await School.findById("school").lean();
+    const directNotices = await AccountNotification.find({ accountId: side === "student" ? req.student! : req.parent!, category: side, deletedAt: null }).sort({ createdAt: -1 }).limit(100).lean();
     if (!school?.activeSessionId || !school.activeTermId) {
-      res.json({ status: "success", data: [] });
+      res.json({ status: "success", data: directNotices.map((notice) => ({ ...notice, className: "School", audience: "Direct", isRead: Boolean(notice.readAt) })) });
       return;
     }
     const studentIds =
@@ -659,6 +673,7 @@ export function readClassNotices(
         createdAt,
         isRead: notices.find((item) => item._id.equals(_id))?.[side === "student" ? "readByStudentIds" : "readByParentIds"].some((id) => id.equals(side === "student" ? req.student! : req.parent!)) ?? false,
       }));
-    res.json({ status: "success", data });
+    const direct = directNotices.map((notice) => ({ ...notice, className: "School", audience: "Direct", isRead: Boolean(notice.readAt) }));
+    res.json({ status: "success", data: [...data, ...direct].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 100) });
   };
 }

@@ -41,6 +41,23 @@ const selection = new Schema(
 selection.index({ ...scopeIndex, enrollmentId: 1 }, { unique: true });
 export const SubjectSelection = model("SubjectSelection", selection);
 
+const subjectChangeRequest = new Schema({
+  ...scope,
+  enrollmentId: { type: id, required: true },
+  studentId: { type: id, required: true },
+  departmentId: { type: id, default: null },
+  previousSubjectIds: { type: [id], default: [] },
+  requestedSubjectIds: { type: [id], required: true },
+  offeringsVersion: { type: Number, required: true },
+  reason: { type: String, required: true, maxlength: 500 },
+  status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending", required: true },
+  reviewedBy: { type: id, default: null },
+  reviewedAt: { type: Date, default: null },
+  reviewerNote: { type: String, default: "", maxlength: 500 },
+}, { timestamps: true });
+subjectChangeRequest.index({ enrollmentId: 1, status: 1, createdAt: -1 });
+export const SubjectChangeRequest = model("SubjectChangeRequest", subjectChangeRequest);
+
 const meetings = new Schema(
   {
     ...scope,

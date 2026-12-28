@@ -1,10 +1,10 @@
 import type { RequestHandler } from "express";
 import mongoose, { type ClientSession, type Types } from "mongoose";
-import { check, fields } from "../helpers/platform.js";
+import { check, fields, text } from "../helpers/platform.js";
 import { Enrollment } from "../models/academics.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import { School } from "../models/platform.model.js";
-import { ClassOfferings, SubjectSelection } from "../models/teaching.model.js";
+import { ClassOfferings, SubjectSelection, SubjectChangeRequest } from "../models/teaching.model.js";
 import {
   requireVersion,
   resolveTerm,
@@ -58,6 +58,7 @@ export async function studentOffering(
     selector,
     today,
     canEdit: today >= term.start && today <= offerings.deadline,
+    canRequestChange: today > offerings.deadline,
   };
 }
 
@@ -73,9 +74,40 @@ export const readStudentSubjects: RequestHandler = async (req, res) => {
           version: choices.offerings.version,
           selectedIds: choices.selected?.optionalSubjectIds ?? [],
           canEdit: choices.canEdit,
+          canRequestChange: choices.canRequestChange,
+          changeRequest: await SubjectChangeRequest.findOne({ enrollmentId: choices.selector.enrollmentId }).sort({ createdAt: -1 }).lean(),
         }
       : null,
   });
+};
+
+export const requestStudentSubjectChange: RequestHandler = async (req, res) => {
+  check(req.student, "Authentication required", 401);
+  fields(req.body, ["subjectIds", "reason"]);
+  const requestedSubjectIds = idList(req.body.subjectIds, "subjects", 100);
+  const reason = text(req.body.reason, "Reason", 500);
+  const request = await mongoose.connection.transaction(async (session) => {
+    const choices = await studentOffering(req.student!, session);
+    check(choices, "Subject offerings are unavailable", 404);
+    check(choices.canRequestChange, "Subject change requests are available after the registration deadline", 409);
+    check(requestedSubjectIds.every((id) => choices.offerings.subjects.some(({ subjectId, compulsory }) => !compulsory && subjectId.equals(id))), "Choose only optional subjects offered to your class");
+    const pending = await SubjectChangeRequest.exists({ enrollmentId: choices.selector.enrollmentId, status: "pending" }).session(session);
+    check(!pending, "You already have a subject change request awaiting review", 409);
+    const current = choices.selected?.optionalSubjectIds ?? [];
+    check(current.length !== requestedSubjectIds.length || current.some((id) => !requestedSubjectIds.some((next) => next.equals(id))), "Choose a different subject selection");
+    const [created] = await SubjectChangeRequest.create([{
+      ...choices.selector,
+      studentId: req.student!,
+      departmentId: choices.offerings.departmentId ?? null,
+      previousSubjectIds: current,
+      requestedSubjectIds,
+      offeringsVersion: choices.offerings.version,
+      reason,
+    }], { session });
+    await AuditLog.create([{ userId: req.student!, action: "subject change requested", targetType: "subject change request", targetId: created!._id, details: { reason, requestedSubjectIds } }], { session });
+    return created;
+  });
+  res.status(201).json({ status: "success", data: request });
 };
 
 export const saveStudentSubjects: RequestHandler = async (req, res) => {

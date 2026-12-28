@@ -54,6 +54,8 @@ import {
   openTeachingContext,
   readOfferings,
   saveOfferings,
+  listSubjectChangeRequests,
+  reviewSubjectChangeRequest,
 } from "../controllers/teaching.controller.js";
 import {
   readAttendance,
@@ -81,6 +83,8 @@ const activities = "/assignments/:assignmentId";
 const component = `${activities}/coursework/:bookId/components/:componentId`;
 router.get(`${activities}/coursework`, readCoursework);
 router.patch(`${activities}/assessment`, configureAssessment);
+router.get(`${activities}/subject-change-requests`, listSubjectChangeRequests);
+router.patch(`${activities}/subject-change-requests/:requestId`, reviewSubjectChangeRequest);
 router.patch(`${component}/assignment`, assignmentUpload, saveCourseworkAssignment);
 router.patch(`${component}/scores`, saveCourseworkScores);
 router.patch(`${component}/publication`, publishScores);

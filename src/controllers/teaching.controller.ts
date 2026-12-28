@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { check, email, fields, text } from "../helpers/platform.js";
 import { ClassArm, Subject } from "../models/academics.model.js";
 import Parent from "../models/parent.model.js";
-import { ClassOfferings, SubjectSelection } from "../models/teaching.model.js";
+import { ClassOfferings, SubjectSelection, SubjectChangeRequest } from "../models/teaching.model.js";
 import { dateOnly, requireVersion } from "../services/academics.service.js";
 import { recordId, reserveGuardianSlot } from "../services/family.service.js";
 import {
@@ -218,6 +218,47 @@ export const changeStudentSubjects: RequestHandler = async (req, res) => {
         after,
       },
     );
+  });
+  res.json({ status: "success" });
+};
+
+export const listSubjectChangeRequests: RequestHandler = async (req, res) => {
+  const context = await teachingContext(req, undefined, true);
+  check(!context.subjectId, "Only class teachers can review subject change requests", 403);
+  const roster = await classRoster(context);
+  const requests = await SubjectChangeRequest.find({ ...context.scope, enrollmentId: { $in: roster.map(({ enrollmentId }) => enrollmentId) }, status: "pending" }).sort({ createdAt: 1 }).lean();
+  const subjects = await Subject.find({ _id: { $in: requests.flatMap(({ requestedSubjectIds }) => requestedSubjectIds) } }).select("name").lean();
+  const names = new Map(subjects.map((subject) => [String(subject._id), subject.name]));
+  res.json({ status: "success", data: requests.map((item) => ({ ...item, requestedSubjects: item.requestedSubjectIds.map((id) => names.get(String(id)) ?? "Subject"), studentName: roster.find(({ enrollmentId }) => enrollmentId.equals(item.enrollmentId))?.name ?? "Student" })) });
+};
+
+export const reviewSubjectChangeRequest: RequestHandler = async (req, res) => {
+  fields(req.body, ["decision", "reviewerNote"]);
+  check(req.body.decision === "approve" || req.body.decision === "reject", "Choose approve or reject");
+  const reviewerNote = req.body.reviewerNote ? text(req.body.reviewerNote, "Review note", 500) : "";
+  const requestId = recordId(req.params.requestId);
+  await mongoose.connection.transaction(async (session) => {
+    const context = await teachingContext(req, session, true);
+    check(!context.subjectId, "Only class teachers can review subject change requests", 403);
+    const roster = await classRoster(context, session);
+    const request = await SubjectChangeRequest.findOne({ _id: requestId, ...context.scope, status: "pending" }).session(session);
+    check(request && roster.some(({ enrollmentId }) => enrollmentId.equals(request.enrollmentId)), "Pending request not found for this class", 404);
+    if (req.body.decision === "approve") {
+      const offerings = await ClassOfferings.findOne({ ...context.scope, departmentId: request.departmentId ?? null }).session(session).lean();
+      check(offerings && offerings.version === request.offeringsVersion, "Class offerings changed. Ask the student to submit the request again.", 409);
+      check(request.requestedSubjectIds.every((id) => offerings.subjects.some(({ subjectId, compulsory }) => !compulsory && subjectId.equals(id))), "Requested subjects are no longer offered", 409);
+      const current = await SubjectSelection.findOne({ ...context.scope, enrollmentId: request.enrollmentId }).session(session).lean();
+      const actual = current?.optionalSubjectIds ?? [];
+      const previous = request.previousSubjectIds;
+      check(actual.length === previous.length && actual.every((id) => previous.some((old) => old.equals(id))), "The student's subject selection changed. Review the request again.", 409);
+      await SubjectSelection.findOneAndUpdate({ ...context.scope, enrollmentId: request.enrollmentId }, { $set: { optionalSubjectIds: request.requestedSubjectIds } }, { upsert: true, session, runValidators: true });
+    }
+    request.status = req.body.decision === "approve" ? "approved" : "rejected";
+    request.reviewedBy = req.teacher!;
+    request.reviewedAt = new Date();
+    request.reviewerNote = reviewerNote;
+    await request.save({ session });
+    await teacherAudit(session, req.teacher!, `subject change request ${request.status}`, "subject change request", request._id, { reviewerNote, studentId: request.studentId });
   });
   res.json({ status: "success" });
 };

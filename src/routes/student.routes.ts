@@ -24,6 +24,7 @@ import {
   registrationStatus,
   updateProfile,
 } from "../controllers/student.controller.js";
+import { requestStudentSubjectChange } from "../controllers/student-subjects.controller.js";
 import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
 import { initializeStudentPayment, verifyStudentPayment } from "../controllers/payments.controller.js";
 
@@ -66,6 +67,7 @@ router.get("/assignments", studentReadOnlyAuthenticate, (req, res, next) => {
 });
 router.get("/subjects", studentReadOnlyAuthenticate, readStudentSubjects);
 router.patch("/subjects", studentAuthenticate, saveStudentSubjects);
+router.post("/subjects/change-requests", studentAuthenticate, requestStudentSubjectChange);
 router.get("/coursework", studentReadOnlyAuthenticate, readStudentAssignments);
 router.get("/coursework/:bookId/components/:componentId/photos/:index", studentReadOnlyAuthenticate, openAssignmentPhoto);
 router.get("/scores", studentReadOnlyAuthenticate, readStudentScores);

@@ -21,6 +21,7 @@ import {
   listFamilyAccounts,
   reviewChild,
   setAdminFamilyLink,
+  setAdminStudentPlacement,
 } from "../controllers/admin-family.controller.js";
 import { recordId } from "../services/family.service.js";
 import operations from "./operations.routes.js";
@@ -73,6 +74,7 @@ for (const category of ["student", "parent"] as const) {
   router.post(`${path}/:id/invite`, resendAccountInvitation(category));
 }
 router.patch("/students/:id/parents/:parentId", setAdminFamilyLink);
+router.patch("/students/:id/placement", setAdminStudentPlacement);
 router.patch("/parents/:id/children/:studentId", reviewChild);
 
 // Lets a signed-in administrator queue a password reset email for an active account.

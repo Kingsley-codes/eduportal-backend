@@ -333,7 +333,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const id = recordId(req.params.id);
     const extras =
       category === "student"
-        ? "class department dateOfBirth gender previousSchool address contact secondContact studentID profilePhoto +password"
+        ? "class department levelId armId dateOfBirth gender previousSchool address contact secondContact studentID profilePhoto +password"
         : "children pendingChildren profilePhoto";
     const account = await modelFor(category)
       .findById(id)
@@ -523,6 +523,45 @@ export const setAdminFamilyLink: RequestHandler = async (req, res) => {
       targetType: "student",
       details: { parentId },
     }], { session });
+  });
+  res.json({ status: "success" });
+};
+
+export const setAdminStudentPlacement: RequestHandler = async (req, res) => {
+  fields(req.body, ["operation", "levelId", "armId", "departmentId", "reason"]);
+  check(["transfer", "promote", "demote"].includes(req.body.operation), "Choose transfer, promote, or demote");
+  const placement = placementInput(req.body);
+  const reason = text(req.body.reason, "Reason", 500);
+  const studentId = recordId(req.params.id);
+  await mongoose.connection.transaction(async (session) => {
+    const school = await School.findById("school").session(session).lean();
+    check(school?.activeSessionId, "Activate an academic session first", 409);
+    const student = await Student.findById(studentId).session(session);
+    check(student && ["active", "suspended"].includes(student.status), "Only enrolled students can change class placement", 409);
+    const enrollment = await Enrollment.findOne({ studentId, sessionId: school.activeSessionId }).session(session);
+    check(enrollment, "Student has no enrollment in the active session", 404);
+    const previous = { levelId: enrollment.levelId, armId: enrollment.armId, departmentId: enrollment.departmentId, className: enrollment.className };
+    const currentLevel = await ClassLevel.findById(enrollment.levelId).session(session).lean();
+    const target = await validatePlacement(placement, session);
+    const targetLevel = await ClassLevel.findById(target.levelId).session(session).lean();
+    check(currentLevel && targetLevel, "Class level unavailable", 409);
+    if (req.body.operation === "transfer")
+      check(currentLevel._id.equals(targetLevel._id) && String(enrollment.armId ?? "") !== String(target.armId ?? ""), "Transfer to a different arm in the same class level", 409);
+    else {
+      const expectedRank = currentLevel.rank + (req.body.operation === "promote" ? 1 : -1);
+      check(targetLevel.rank === expectedRank, "Promotion and demotion must move to the immediately adjacent class level", 409);
+    }
+    enrollment.levelId = target.levelId;
+    enrollment.armId = target.armId;
+    enrollment.departmentId = target.departmentId;
+    enrollment.className = target.className;
+    enrollment.departmentName = target.departmentName;
+    enrollment.promotion = null;
+    await enrollment.save({ session });
+    student.set({ levelId: target.levelId, armId: target.armId, department: target.departmentName, class: target.className });
+    student.__v += 1;
+    await student.save({ session });
+    await AuditLog.create([{ admin: req.admin!, action: `student ${req.body.operation} placement`, targetType: "student", targetId: studentId, details: { reason, from: previous, to: target } }], { session });
   });
   res.json({ status: "success" });
 };

@@ -50,7 +50,7 @@ export async function feeAssessmentsForStudents(
       const enrollment = byEnrollment.get(String(item.enrollmentId));
       const classLevelName = enrollment ? levelById.get(String(enrollment.levelId)) ?? item.className : item.className;
       const details = enrollment ? [enrollment.armId && armById.get(String(enrollment.armId)), enrollment.departmentId && departmentById.get(String(enrollment.departmentId))].filter(Boolean) : [];
-      return { ...item, student: studentById.get(String(item.studentId)), classLevelName, classDetailName: details.join(" · "), paidKobo, balanceKobo: Math.max(0, item.totalKobo - paidKobo), paymentStatus: item.status !== "configured" ? "not_configured" : paidKobo >= item.totalKobo ? "paid" : paidKobo > 0 ? "partial" : "unpaid" };
+      return { ...item, student: studentById.get(String(item.studentId)), payments: entries, classLevelName, classDetailName: details.join(" · "), paidKobo, balanceKobo: Math.max(0, item.totalKobo - paidKobo), paymentStatus: item.status !== "configured" ? "not_configured" : paidKobo >= item.totalKobo ? "paid" : paidKobo > 0 ? "partial" : "unpaid" };
     }),
     students,
     total,

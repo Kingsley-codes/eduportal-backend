@@ -9,6 +9,7 @@ import { Transaction } from "../models/transaction.model.js";
 import { audit } from "../services/academics.service.js";
 import { recordId } from "../services/family.service.js";
 import { EmailJob } from "../models/platform.model.js";
+import { refundNotifications } from "../services/notifications.service.js";
 
 const gateway = "https://api.flutterwave.com/v3";
 type Entry = { kind: string; status: string; amountKobo: number };
@@ -517,6 +518,7 @@ export const flutterwaveWebhook: RequestHandler = async (req, res) => {
         refund.verifiedAt = new Date();
         refund.providerData = event.data;
         await refund.save();
+        await refundNotifications(refund.toObject());
       } else if (["failed", "cancelled"].includes(status)) {
         refund.status = "failed";
         refund.providerData = event.data;
@@ -863,6 +865,8 @@ export const initiateOnlineRefund: RequestHandler = async (req, res) => {
 
 export const recordManualRefund: RequestHandler = async (req, res) => {
   const entry = await adminRefund(req, false);
+  check(entry, "Refund could not be recorded", 500);
+  await refundNotifications(entry.toObject());
   res.status(201).json({ status: "success", data: entry });
 };
 
@@ -870,14 +874,15 @@ export const refreshRefundStatus: RequestHandler = async (req, res) => {
   const entryId = recordId(req.params.id);
   const entry = await FeeLedgerEntry.findById(entryId);
   check(
-    entry?.kind === "refund" &&
+    entry && entry.kind === "refund" &&
       entry.provider === "flutterwave" &&
       entry.providerReference,
     "Flutterwave refund not found",
     404,
   );
+  const refundEntry = entry!;
   const response = await fetch(
-    `${gateway}/refunds/${encodeURIComponent(entry.providerReference)}`,
+    `${gateway}/refunds/${encodeURIComponent(refundEntry.providerReference!)}`,
     {
       headers: { Authorization: `Bearer ${config()}` },
       signal: AbortSignal.timeout(15000),
@@ -893,6 +898,7 @@ export const refreshRefundStatus: RequestHandler = async (req, res) => {
     result.message ?? "Refund status could not be checked",
     502,
   );
+  const previousStatus = refundEntry.status;
   const status = String(result.data.status ?? "").toLowerCase();
   if (
     [
@@ -903,10 +909,12 @@ export const refreshRefundStatus: RequestHandler = async (req, res) => {
       "successful",
     ].includes(status)
   )
-    entry.status = "successful";
-  else if (["failed", "cancelled"].includes(status)) entry.status = "failed";
-  entry.providerData = result.data;
-  if (entry.status !== "pending") entry.verifiedAt = new Date();
-  await entry.save();
-  res.json({ status: "success", data: entry });
+    refundEntry.status = "successful";
+  else if (["failed", "cancelled"].includes(status)) refundEntry.status = "failed";
+  refundEntry.providerData = result.data;
+  if (refundEntry.status !== "pending") refundEntry.verifiedAt = new Date();
+  await refundEntry.save();
+  if (previousStatus !== "successful" && refundEntry.status === "successful")
+    await refundNotifications(refundEntry.toObject());
+  res.json({ status: "success", data: refundEntry });
 };

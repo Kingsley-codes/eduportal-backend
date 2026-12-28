@@ -3,7 +3,7 @@ import type { RequestHandler } from "express";
 import bcrypt from "bcrypt";
 import { v2 as cloudinary } from "cloudinary";
 import { ClassArm, ClassLevel, Department } from "../models/academics.model.js";
-import { MediaCleanup } from "../models/platform.model.js";
+import { MediaCleanup, StatusHistory } from "../models/platform.model.js";
 import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import {
@@ -230,12 +230,16 @@ export const registrationStatus: RequestHandler = async (req, res) => {
     "Invalid student credentials",
     401,
   );
+  const rejection = student.status === "rejected"
+    ? await StatusHistory.findOne({ accountId: student._id, category: "student", status: "rejected" }).sort({ createdAt: -1 }).select("reason").lean()
+    : null;
   res.json({
     status: "success",
     data: {
       status: student.status,
       submittedAt: student.createdAt,
       ...(student.StudentID ? { admissionNumber: student.StudentID } : {}),
+      ...(rejection ? { rejectionReason: rejection.reason } : {}),
     },
   });
 };
