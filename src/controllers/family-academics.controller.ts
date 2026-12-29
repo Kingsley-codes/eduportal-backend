@@ -19,6 +19,7 @@ async function allowedStudent(studentId: ReturnType<typeof recordId>, parentId?:
 
 export function childProfile(parent = false): RequestHandler {
   return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const studentId = recordId(req.params.studentId);
     const student = await allowedStudent(studentId, parent ? req.parent : undefined);
     const enrollments = await Enrollment.find({ studentId }).sort({ createdAt: -1 }).lean();
@@ -28,6 +29,7 @@ export function childProfile(parent = false): RequestHandler {
 
 export function childAttendance(parent = false): RequestHandler {
   return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const studentId = recordId(req.params.studentId);
     await allowedStudent(studentId, parent ? req.parent : undefined);
     const enrollments = await Enrollment.find({ studentId }).lean();
@@ -37,8 +39,9 @@ export function childAttendance(parent = false): RequestHandler {
     const data = enrollments.map((enrollment) => {
       const relevant = registers.filter((row) => row.sessionId.equals(enrollment.sessionId) && row.termId.equals(enrollment.termId));
       const records = relevant.flatMap((row) => row.entries.filter((entry) => entry.studentId.equals(studentId)).map((entry) => ({ date: row.date, subjectId: row.subjectId, subjectName: subjects.find((subject) => row.subjectId && subject._id.equals(row.subjectId))?.name ?? (row.subjectId ? "Subject" : "Class register"), present: entry.present })));
-      const present = records.filter((item) => item.present).length;
-      return { enrollmentId: enrollment._id, sessionId: enrollment.sessionId, termId: enrollment.termId, className: enrollment.className, records, present, absent: records.length - present, eligibleDays: records.length, percentage: records.length ? Math.round(present / records.length * 10000) / 100 : null };
+      const classDays = records.filter((item) => item.subjectId === null);
+      const present = classDays.filter((item) => item.present).length;
+      return { enrollmentId: enrollment._id, sessionId: enrollment.sessionId, termId: enrollment.termId, className: enrollment.className, records, present, absent: classDays.length - present, eligibleDays: classDays.length, percentage: classDays.length ? Math.round(present / classDays.length * 10000) / 100 : null };
     });
     res.json({ status: "success", data });
   };
@@ -46,6 +49,7 @@ export function childAttendance(parent = false): RequestHandler {
 
 export function childAssignments(parent = false): RequestHandler {
   return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const studentId = recordId(req.params.studentId);
     await allowedStudent(studentId, parent ? req.parent : undefined);
     const choice = await studentOffering(studentId);
@@ -76,6 +80,7 @@ export function childAssignments(parent = false): RequestHandler {
 
 export function childSubjects(parent = false): RequestHandler {
   return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const studentId = recordId(req.params.studentId);
     await allowedStudent(studentId, parent ? req.parent : undefined);
     const choice = await studentOffering(studentId);
@@ -90,16 +95,32 @@ export function childSubjects(parent = false): RequestHandler {
 
 export function childResults(parent = false): RequestHandler {
   return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const studentId = recordId(req.params.studentId);
     await allowedStudent(studentId, parent ? req.parent : undefined);
-    const reports = await TermReport.find({ studentId, status: "published" }).sort({ createdAt: -1 }).lean();
+    const reports = await TermReport.find({ studentId, status: "published" }).select("_id sessionId termId armId comment principalComment snapshot history status version updatedAt").sort({ createdAt: -1 }).lean();
     const assessmentByTerm = new Map((await FeeAssessment.find({ studentId, status: "configured" }).lean()).map((fee) => [String(fee.termId), fee]));
     const ledger = await FeeLedgerEntry.find({ assessmentId: { $in: [...assessmentByTerm.values()].map(({ _id }) => _id) }, status: "successful" }).lean();
     const accessible = reports.filter((report) => {
       const fee = assessmentByTerm.get(String(report.termId));
       return fee && netPaidForAssessment(fee.totalKobo, ledger.filter((entry) => entry.assessmentId.equals(fee._id))) >= fee.totalKobo;
     });
-    res.json({ status: "success", data: accessible });
+    const ranked = await Promise.all(accessible.map(async (report) => {
+      const cohort = await TermReport.find({
+        status: "published",
+        sessionId: report.sessionId,
+        termId: report.termId,
+        armId: report.armId,
+        "snapshot.average": { $type: "number" },
+      }).select("snapshot.average").lean();
+      const average = Number((report.snapshot as { average?: unknown } | undefined)?.average);
+      const position = 1 + cohort.filter((candidate) => Number((candidate.snapshot as { average?: unknown } | undefined)?.average) > average).length;
+      const snapshot = report.snapshot && typeof report.snapshot === "object"
+        ? report.snapshot as Record<string, unknown>
+        : {};
+      return { ...report, snapshot: { ...snapshot, position } };
+    }));
+    res.json({ status: "success", data: ranked });
   };
 }
 

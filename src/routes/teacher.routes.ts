@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { teacherAuthenticate } from "../middleware/authenticationMiddleware.js";
+import { readCalendar } from "../controllers/calendar.controller.js";
+import { readReportTemplate } from "../controllers/report-template.controller.js";
 import {
   updateProfile,
   saveSetupPhoto,
@@ -64,6 +66,9 @@ import {
 } from "../controllers/teacher-attendance.controller.js";
 
 const router: Router = Router();
+
+router.get("/calendar", teacherAuthenticate, readCalendar);
+router.get("/report-template", teacherAuthenticate, readReportTemplate);
 
 // Lets a signed-in teacher update their own name or phone number.
 router.patch("/profile/teacher", teacherAuthenticate, updateProfile);

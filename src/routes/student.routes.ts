@@ -27,8 +27,13 @@ import {
 import { requestStudentSubjectChange } from "../controllers/student-subjects.controller.js";
 import { childAssignments, childAttendance, childProfile, childResults } from "../controllers/family-academics.controller.js";
 import { initializeStudentPayment, verifyStudentPayment } from "../controllers/payments.controller.js";
+import { readCalendar } from "../controllers/calendar.controller.js";
+import { readReportTemplate } from "../controllers/report-template.controller.js";
 
 const router: Router = Router();
+
+router.get("/calendar", studentReadOnlyAuthenticate, readCalendar);
+router.get("/report-template", studentReadOnlyAuthenticate, readReportTemplate);
 
 const applicationUpload = multer({
   storage: multer.memoryStorage(),

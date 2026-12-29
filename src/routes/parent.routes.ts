@@ -19,8 +19,13 @@ import {
 import { childAssignments, childAttendance, childProfile, childResults, childSubjects } from "../controllers/family-academics.controller.js";
 import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
 import { changeTicketMessage, createParentTicket, listParentTickets, parentTicketMessage, resolveParentTicket } from "../controllers/support.controller.js";
+import { readCalendar } from "../controllers/calendar.controller.js";
+import { readReportTemplate } from "../controllers/report-template.controller.js";
 
 const router: Router = Router();
+
+router.get("/calendar", parentAuthenticate, readCalendar);
+router.get("/report-template", parentAuthenticate, readReportTemplate);
 
 // Lets a signed-in parent update their own name or phone number.
 router.patch("/profile/parent", parentAuthenticate, updateProfile);

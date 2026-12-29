@@ -30,7 +30,7 @@ import {
   type RosterContext,
 } from "../services/teaching.service.js";
 
-async function reportSources(
+export async function reportSources(
   context: RosterContext,
   enrollmentId: Types.ObjectId,
   session?: ClientSession,

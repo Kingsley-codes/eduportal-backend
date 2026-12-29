@@ -63,6 +63,7 @@ async function studentTasks(
 }
 
 export const readStudentAssignments: RequestHandler = async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   const tasks = await studentTasks(req.student!);
   const submitted = await CourseworkSubmission.find({
     studentId: req.student!,

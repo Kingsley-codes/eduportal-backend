@@ -40,9 +40,13 @@ import {
   saveFee,
 } from "../controllers/admin-fees.controller.js";
 import { initiateOnlineRefund, listFinanceLedger, recordManualPayment, recordManualRefund, refreshRefundStatus, verifyAdminPayment } from "../controllers/payments.controller.js";
-import { adminTicketMessage, changeTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
+import { adminTicketMessage, assignSupportTicket, changeTicketMessage, listSupportTickets, resolveSupportTicket } from "../controllers/support.controller.js";
 import { createAdminNotification } from "../controllers/admin-notifications.controller.js";
 import { listAdminAttendance } from "../controllers/admin-attendance.controller.js";
+import { readCalendar } from "../controllers/calendar.controller.js";
+import { adminOverview } from "../controllers/admin-overview.controller.js";
+import { correctAcademicScore, listAcademicStudents, publishCorrectedReport, readAcademicOversight, readAcademicStudent, savePrincipalComments } from "../controllers/academic-governance.controller.js";
+import { readReportTemplate, saveReportTemplate } from "../controllers/report-template.controller.js";
 
 const router: Router = Router();
 const superOnly = requireRole(["superadmin"]);
@@ -51,11 +55,22 @@ const placement = requireRole(["superadmin", "admissions", "records"]);
 const finance = requireRole(["superadmin", "finance"]);
 const supportStaff = requireRole(["superadmin", "finance", "records", "admissions"]);
 
+router.get("/calendar", adminAuthenticate, requireRole(["superadmin", "finance", "records", "admissions"]), readCalendar);
+router.get("/overview", adminAuthenticate, requireRole(["superadmin", "finance", "records", "admissions"]), adminOverview);
+
 router.get("/settings", adminAuthenticate, superOnly, getSettings);
 router.patch("/settings", adminAuthenticate, superOnly, saveSettings);
 router.get("/grading-scale", adminAuthenticate, records, readGradingScale);
 router.patch("/grading-scale", adminAuthenticate, records, saveGradingScale);
+router.get("/report-template", adminAuthenticate, records, readReportTemplate);
+router.patch("/report-template", adminAuthenticate, records, saveReportTemplate);
+router.get("/academic-oversight", adminAuthenticate, records, readAcademicOversight);
+router.patch("/academic-oversight/scorebooks/:bookId/components/:componentId/correction", adminAuthenticate, records, correctAcademicScore);
+router.get("/academic-records/students", adminAuthenticate, records, listAcademicStudents);
+router.get("/academic-records/students/:id", adminAuthenticate, records, readAcademicStudent);
 router.get("/reports", adminAuthenticate, records, listReviewReports);
+router.post("/reports/principal-comments", adminAuthenticate, superOnly, savePrincipalComments);
+router.post("/reports/:id/revision/publish", adminAuthenticate, records, publishCorrectedReport);
 router.post("/notifications", adminAuthenticate, requireRole(["superadmin", "admissions", "records"]), createAdminNotification);
 router.get("/attendance", adminAuthenticate, requireRole(["superadmin", "records", "admissions"]), listAdminAttendance);
 router.patch("/reports/:id", adminAuthenticate, records, reviewTermReport);
@@ -157,6 +172,7 @@ router.get("/audit/:id", auditDetail);
 
 router.get("/support-tickets", adminAuthenticate, supportStaff, listSupportTickets);
 router.post("/support-tickets/:id/messages", adminAuthenticate, supportStaff, adminTicketMessage);
+router.patch("/support-tickets/:id/assignment", adminAuthenticate, superOnly, assignSupportTicket);
 router.patch("/support-tickets/:id/messages/:messageId", adminAuthenticate, supportStaff, changeTicketMessage("admin"));
 router.delete("/support-tickets/:id/messages/:messageId", adminAuthenticate, supportStaff, changeTicketMessage("admin", true));
 router.post("/support-tickets/:id/resolve", adminAuthenticate, supportStaff, resolveSupportTicket);

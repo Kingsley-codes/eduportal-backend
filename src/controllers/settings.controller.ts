@@ -44,6 +44,8 @@ export const saveSettings: RequestHandler = async (req, res) => {
     "address",
     "website",
     "logoUrl",
+    "brandColor",
+    "accentColor",
     "timezone",
     "weekendDays",
     "version",
@@ -80,9 +82,13 @@ export const saveSettings: RequestHandler = async (req, res) => {
     address: req.body.address ? text(req.body.address, "Address", 300) : "",
     website: httpsUrl(req.body.website, "Website"),
     logoUrl: httpsUrl(req.body.logoUrl, "Logo URL"),
+    brandColor: req.body.brandColor ? text(req.body.brandColor, "Brand colour", 7) : "#521f35",
+    accentColor: req.body.accentColor ? text(req.body.accentColor, "Accent colour", 7) : "#f0e3e7",
     timezone,
     ...(weekendDays === undefined ? {} : { weekendDays }),
   };
+  check(/^#[0-9a-fA-F]{6}$/.test(changes.brandColor), "Brand colour must be a six-digit hex value");
+  check(/^#[0-9a-fA-F]{6}$/.test(changes.accentColor), "Accent colour must be a six-digit hex value");
   const updated = await mongoose.connection.transaction(async (session) => {
     const before = await School.findById("school").session(session).lean();
     requireVersion(req.body.version, before?.revision ?? 0);

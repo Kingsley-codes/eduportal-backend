@@ -98,12 +98,33 @@ export const GradingScale = model(
   ),
 );
 
+const pendingReportRevision = new Schema({
+  snapshot: { type: Schema.Types.Mixed, required: true },
+  sourceHash: { type: String, required: true },
+  reason: { type: String, required: true },
+  createdBy: { type: id, required: true },
+  createdAt: { type: Date, required: true },
+}, { _id: false });
+const reportVersion = new Schema({
+  snapshot: Schema.Types.Mixed,
+  sourceHash: String,
+  comment: String,
+  principalComment: String,
+  status: String,
+  version: Number,
+  changedBy: { type: id, required: true },
+  changedAt: { type: Date, required: true },
+  reason: { type: String, required: true },
+}, { _id: false });
 const report = new Schema(
   {
     ...classTermFields,
     enrollmentId: reference,
     studentId: reference,
     comment: { type: String, required: true },
+    principalComment: { type: String, default: "", maxlength: 2000 },
+    principalCommentBy: { type: id, default: null },
+    principalCommentAt: { type: Date, default: null },
     status: {
       type: String,
       enum: ["draft", "submitted", "returned", "approved", "published"],
@@ -112,6 +133,8 @@ const report = new Schema(
     snapshot: Schema.Types.Mixed,
     sourceHash: String,
     reviewNote: String,
+    pendingRevision: { type: pendingReportRevision, default: null },
+    history: { type: [reportVersion], default: [] },
     version: { type: Number, required: true },
   },
   { timestamps: true },

@@ -17,6 +17,10 @@ const schema = new Schema({
   parentId: { type: Schema.Types.ObjectId, required: true, index: true },
   parentName: { type: String, required: true },
   subject: { type: String, required: true, maxlength: 150 },
+  category: { type: String, enum: ["admissions", "academics", "fees", "portal", "general"], default: "general", required: true },
+  assignedDepartment: { type: String, enum: ["superadmin", "admissions", "records", "finance"], default: "superadmin", required: true, index: true },
+  assignedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null },
+  assignedAt: { type: Date, default: null },
   status: { type: String, enum: ["open", "in_progress", "resolved", "closed"], default: "open", required: true },
   messages: { type: [reply], default: [] },
   resolvedAt: { type: Date, default: null },
@@ -27,5 +31,6 @@ schema.pre("validate", function () {
 });
 schema.index({ parentId: 1, updatedAt: -1 });
 schema.index({ status: 1, updatedAt: -1 });
+schema.index({ assignedDepartment: 1, status: 1, updatedAt: -1 });
 schema.index({ closedAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
 export const SupportTicket = model("SupportTicket", schema);
