@@ -14,8 +14,6 @@ import {
 } from "../services/media.service.js";
 import { teachingContext } from "../services/teaching.service.js";
 import { studentOffering } from "./student-subjects.controller.js";
-import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
-import { netPaidForAssessment } from "../services/fee-assessments.service.js";
 
 async function studentTasks(
   studentId: Types.ObjectId,
@@ -51,6 +49,7 @@ async function studentTasks(
               )?.name,
               label: component.label,
               maxUnits: component.maxUnits,
+              scorePublished: component.published,
               instructions: component.task.instructions,
               imageCount: component.task.photos?.length ?? 0,
               deadline: component.task.deadline,
@@ -75,10 +74,6 @@ export const readStudentAssignments: RequestHandler = async (req, res) => {
     enrollmentId: { $in: tasks.map(({ enrollmentId }) => enrollmentId) },
     bookId: { $in: tasks.map(({ bookId }) => bookId) },
   }).select("bookId componentId units feedback").lean();
-  const termId = tasks[0] && (await Scorebook.findById(tasks[0].bookId).select("termId").lean())?.termId;
-  const assessment = termId ? await FeeAssessment.findOne({ studentId: req.student!, termId, status: "configured" }).lean() : null;
-  const ledger = assessment ? await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean() : [];
-  const resultsAllowed = Boolean(assessment && netPaidForAssessment(assessment.totalKobo, ledger) >= assessment.totalKobo);
   res.json({
     status: "success",
     data: tasks.map((task) => ({
@@ -89,8 +84,8 @@ export const readStudentAssignments: RequestHandler = async (req, res) => {
             bookId.equals(task.bookId) && componentId.equals(task.componentId),
         )?.createdAt ?? null,
       overdue: !task.accepting,
-      graded: resultsAllowed && scores.some((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)),
-      ...(resultsAllowed ? { score: scores.find((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)) ?? null } : {}),
+      graded: task.scorePublished && scores.some((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)),
+      ...(task.scorePublished ? { score: scores.find((score) => score.bookId.equals(task.bookId) && score.componentId.equals(task.componentId)) ?? null } : {}),
     })),
   });
 };

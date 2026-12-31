@@ -60,7 +60,7 @@ export function childAssignments(parent = false): RequestHandler {
     const books = await Scorebook.find({ ...scope, subjectId: { $in: subjectIds } }).lean();
     const tasks = books.flatMap((book) => book.components.filter((component) => component.task?.status === "published").map((component) => ({
       bookId: book._id, componentId: component._id, subject: choice.offerings.subjects.find(({ subjectId }) => subjectId.equals(book.subjectId))?.name,
-      label: component.label, instructions: component.task!.instructions, deadline: component.task!.deadline,
+      label: component.label, instructions: component.task!.instructions, deadline: component.task!.deadline, maxUnits: component.maxUnits, scorePublished: component.published,
       overdue: component.task!.deadline < choice.today,
     })));
     const [submissions, scores] = await Promise.all([
@@ -70,8 +70,8 @@ export function childAssignments(parent = false): RequestHandler {
     res.json({ status: "success", data: tasks.map((task) => ({ ...task,
       submittedAt: submissions.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId))?.createdAt ?? null,
       overdue: task.overdue,
-      graded: scores.some((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)),
-      score: scores.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)) ?? null,
+      graded: task.scorePublished && scores.some((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)),
+      score: task.scorePublished ? scores.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)) ?? null : null,
     })) });
   };
 }
