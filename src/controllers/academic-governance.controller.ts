@@ -14,11 +14,20 @@ import AuditLog from "../models/audit.log.model.js";
 import { marks } from "../services/coursework.service.js";
 
 export const readAcademicOversight: RequestHandler = async (req, res) => {
-  const filter: Record<string, unknown> = {};
-  if (req.query.sessionId) filter.sessionId = recordId(req.query.sessionId);
-  if (req.query.termId) filter.termId = recordId(req.query.termId);
-  if (req.query.armId) filter.armId = recordId(req.query.armId);
-  if (req.query.subjectId) filter.subjectId = recordId(req.query.subjectId);
+  check(
+    req.query.sessionId && req.query.termId && req.query.levelId && req.query.armId && req.query.subjectId,
+    "Choose a session, term, class, arm, and subject before viewing score oversight",
+  );
+  const sessionId = recordId(req.query.sessionId);
+  const termId = recordId(req.query.termId);
+  const levelId = recordId(req.query.levelId);
+  const armId = recordId(req.query.armId);
+  const subjectId = recordId(req.query.subjectId);
+  const academicSession = await AcademicSession.findById(sessionId).select("terms").lean();
+  check(academicSession?.terms.some((term) => term._id.equals(termId)), "Choose a term in the selected session");
+  const arm = await ClassArm.findById(armId).select("levelId").lean();
+  check(arm?.levelId.equals(levelId), "Choose an arm in the selected class");
+  const filter = { sessionId, termId, armId, subjectId };
   const books = await Scorebook.find(filter).sort({ sessionId: -1, termId: -1, armId: 1, subjectId: 1 }).lean();
   const [sessions, arms, levels, subjects, scores, events] = await Promise.all([
     AcademicSession.find({ _id: { $in: [...new Set(books.map((item) => String(item.sessionId)))].map(recordId) } }).select("name terms").lean(),
