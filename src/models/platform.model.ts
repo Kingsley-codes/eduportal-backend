@@ -31,8 +31,8 @@ export const School = model(
       reportTemplate: { type: String, enum: ["formal", "editorial"], default: "formal" },
       reportFields: {
         type: [String],
-        enum: ["subjects", "grades", "positions", "attendance", "teacherComment", "principalComment", "promotion"],
-        default: ["subjects", "grades", "positions", "attendance", "teacherComment", "principalComment", "promotion"],
+        enum: ["subjects", "grades", "positions", "overallPosition", "attendance", "teacherComment", "principalComment", "promotion"],
+        default: ["subjects", "grades", "positions", "overallPosition", "attendance", "teacherComment", "principalComment", "promotion"],
       },
       timezone: { type: String, default: "Africa/Lagos" },
       weekendDays: { type: [Number], default: [0, 6] },

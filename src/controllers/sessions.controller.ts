@@ -53,11 +53,12 @@ export const saveSession: RequestHandler = async (req, res) => {
     if (before) {
       requireVersion(req.body.version, before.revision);
       check(before.status !== "closed", "Closed sessions are read-only", 409);
-      check(
-        before.status !== "active" || before.start === start,
-        "The active session's start date is fixed",
-        409,
-      );
+      // Development: allow changing an active session's start date.
+      // check(
+      //   before.status !== "active" || before.start === start,
+      //   "The active session's start date is fixed",
+      //   409,
+      // );
       const today = schoolDate(school.timezone ?? "Africa/Lagos");
       if (before.status === "active") {
         check(
@@ -76,25 +77,27 @@ export const saveSession: RequestHandler = async (req, res) => {
       );
       for (const old of before.terms) {
         const changed = terms.find((entry) => old._id.equals(entry._id));
-        const usedForFees = await FeeStructure.exists({
-          sessionId: before._id,
-          termId: old._id,
-          status: { $in: ["approved", "superseded"] },
-        }).session(session);
-        if (
-          old.start <= today ||
-          school.activeTermId?.equals(old._id) ||
-          usedForFees
-        ) {
-          check(
-            changed &&
-              changed.name === old.name &&
-              changed.start === old.start &&
-              changed.end === old.end,
-            `${old.name} is locked by its dates, active status or approved fees`,
-            409,
-          );
-        }
+        // const usedForFees = await FeeStructure.exists({
+        //   sessionId: before._id,
+        //   termId: old._id,
+        //   status: { $in: ["approved", "superseded"] },
+        // }).session(session);
+        // Development: allow editing term dates and names after they start or
+        // have approved fees. Restore this lock before production.
+        // if (
+        //   old.start <= today ||
+        //   school.activeTermId?.equals(old._id) ||
+        //   usedForFees
+        // ) {
+        //   check(
+        //     changed &&
+        //       changed.name === old.name &&
+        //       changed.start === old.start &&
+        //       changed.end === old.end,
+        //     `${old.name} is locked by its dates, active status or approved fees`,
+        //     409,
+        //   );
+        // }
         if (changed && old.start <= today) {
           const historical = (
             entries: {

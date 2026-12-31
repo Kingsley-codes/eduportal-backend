@@ -112,9 +112,15 @@ export function childResults(parent = false): RequestHandler {
         termId: report.termId,
         armId: report.armId,
         "snapshot.average": { $type: "number" },
-      }).select("snapshot.average").lean();
-      const average = Number((report.snapshot as { average?: unknown } | undefined)?.average);
-      const position = 1 + cohort.filter((candidate) => Number((candidate.snapshot as { average?: unknown } | undefined)?.average) > average).length;
+      }).select("snapshot.subjects").lean();
+      const totalScore = (snapshot: unknown) => {
+        const subjects = (snapshot as { subjects?: { total?: unknown }[] } | undefined)?.subjects;
+        return Array.isArray(subjects)
+          ? subjects.reduce((sum, subject) => sum + (typeof subject.total === "number" ? subject.total : 0), 0)
+          : 0;
+      };
+      const total = totalScore(report.snapshot);
+      const position = 1 + cohort.filter((candidate) => totalScore(candidate.snapshot) > total).length;
       const snapshot = report.snapshot && typeof report.snapshot === "object"
         ? report.snapshot as Record<string, unknown>
         : {};

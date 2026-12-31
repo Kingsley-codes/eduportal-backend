@@ -4,7 +4,7 @@ import { check, fields } from "../helpers/platform.js";
 import { audit } from "../services/academics.service.js";
 import { School } from "../models/platform.model.js";
 
-export const reportFieldKeys = ["subjects", "grades", "positions", "attendance", "teacherComment", "principalComment", "promotion"] as const;
+export const reportFieldKeys = ["subjects", "grades", "positions", "overallPosition", "attendance", "teacherComment", "principalComment", "promotion"] as const;
 const defaultFields = [...reportFieldKeys];
 
 export const readReportTemplate: RequestHandler = async (_req, res) => {
