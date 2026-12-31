@@ -33,7 +33,7 @@ import { configurePrivateMedia, imageSignature } from "../services/media.service
 
 export const assignmentUpload: RequestHandler = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 3, fields: 4 },
+  limits: { fileSize: 5 * 1024 * 1024, files: 3, fields: 5 },
 }).array("photos", 3);
 
 export const readCoursework: RequestHandler = async (req, res) => {
@@ -126,7 +126,7 @@ export const configureAssessment: RequestHandler = async (req, res) => {
 };
 
 export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
-  fields(req.body, ["version", "instructions", "deadline", "status"]);
+  fields(req.body, ["version", "instructions", "deadline", "status", "removePhotoIndexes"]);
   const instructions = text(req.body.instructions, "Instructions", 4000);
   const deadline = dateOnly(req.body.deadline, "Deadline");
   const status: unknown = req.body.status;
@@ -135,6 +135,12 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
     "Choose draft or publish",
   );
   const files = Array.isArray(req.files) ? req.files : [];
+  const version = Number(req.body.version);
+  let removePhotoIndexes: number[] = [];
+  if (req.body.removePhotoIndexes !== undefined) {
+    try { removePhotoIndexes = JSON.parse(String(req.body.removePhotoIndexes)); } catch { check(false, "Invalid image removal list"); }
+    check(Array.isArray(removePhotoIndexes) && removePhotoIndexes.every((index) => Number.isSafeInteger(index) && index >= 0), "Invalid image removal list");
+  }
   check(
     files.every(({ buffer }) => imageSignature(buffer) && (buffer[0] === 0xff || buffer[0] === 0x89)),
     "Use JPG or PNG assignment images",
@@ -159,7 +165,7 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
     const context = await teachingContext(req, session);
     check(context.subjectId, "Choose a subject teaching assignment", 403);
     const book = await authorizedBook(context, req.params.bookId, session);
-    requireVersion(req.body.version, book.version);
+    requireVersion(version, book.version);
     const componentId = recordId(req.params.componentId);
     const component = book.components.find(({ _id }) =>
       _id.equals(componentId),
@@ -170,6 +176,9 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
       404,
     );
     const oldPhotos = component.task?.photos ?? [];
+    check(removePhotoIndexes.every((index) => index < oldPhotos.length), "An assignment image no longer exists", 409);
+    const retainedPhotos = oldPhotos.filter((_, index) => !removePhotoIndexes.includes(index));
+    check(retainedPhotos.length + files.length <= 3, "Choose no more than three images.");
     check(
       deadline >= context.today &&
         deadline >= context.term.start &&
@@ -191,7 +200,7 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
         check(
           instructions === component.task.instructions &&
             deadline >= component.task.deadline &&
-            (!files.length || JSON.stringify(photos) === JSON.stringify(component.task.photos ?? [])),
+            !files.length && removePhotoIndexes.length === 0,
           "After submission, you can only extend the deadline",
           409,
         );
@@ -200,16 +209,16 @@ export const saveCourseworkAssignment: RequestHandler = async (req, res) => {
       instructions,
       deadline,
       status,
-      photos: files.length ? photos : oldPhotos,
+      photos: [...retainedPhotos, ...photos],
     };
     await Scorebook.updateOne(
       { _id: book._id, "components._id": componentId },
       { $set: { "components.$.task": after }, $inc: { version: 1 } },
       { session },
     );
-    if (files.length) {
+    if (files.length || removePhotoIndexes.length) {
       await MediaCleanup.deleteMany({ _id: { $in: jobs } }, { session });
-      for (const photo of oldPhotos)
+      for (const photo of oldPhotos.filter((_, index) => removePhotoIndexes.includes(index) || files.length))
         await MediaCleanup.updateOne(
           { publicId: photo.publicId },
           { $set: { notBefore: new Date() } },

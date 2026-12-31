@@ -19,25 +19,12 @@ type PublishedScore = {
   maxUnits: number;
 };
 
-export const readStudentScores: RequestHandler = async (req, res) => {
-  check(req.student, "Authentication required", 401);
-  res.setHeader("Cache-Control", "private, no-store");
-
-  const choice = await studentOffering(req.student);
-  if (!choice) {
-    res.json({ status: "success", data: [] });
-    return;
-  }
-  const assessment = await FeeAssessment.findOne({ studentId: req.student, termId: choice.selector.termId, status: "configured" }).lean();
-  if (!assessment) {
-    res.json({ status: "success", data: [] });
-    return;
-  }
-  const ledger = await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean();
-  if (netPaidForAssessment(assessment.totalKobo, ledger) < assessment.totalKobo) {
-    res.json({ status: "success", data: [] });
-    return;
-  }
+export async function publishedScoresForStudent(studentId: Types.ObjectId) {
+  const choice = await studentOffering(studentId);
+  if (!choice) return [];
+  const assessment = await FeeAssessment.findOne({ studentId, termId: choice.selector.termId, status: "configured" }).lean();
+  const ledger = assessment ? await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean() : [];
+  const fullyPaid = Boolean(assessment && netPaidForAssessment(assessment.totalKobo, ledger) >= assessment.totalKobo);
 
   const { enrollmentId, ...scope } = choice.selector;
   const subjects = choice.offerings.subjects.filter(
@@ -92,11 +79,17 @@ export const readStudentScores: RequestHandler = async (req, res) => {
       },
     },
   ]);
-  const data = scores
+  return scores
+    .filter((score) => score.kind !== "exam" || fullyPaid)
     .map(({ subjectId, ...score }) => ({
       ...score,
       subject: names.get(String(subjectId)),
     }))
     .sort((a, b) => (a.subject ?? "").localeCompare(b.subject ?? ""));
-  res.json({ status: "success", data });
+}
+
+export const readStudentScores: RequestHandler = async (req, res) => {
+  check(req.student, "Authentication required", 401);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ status: "success", data: await publishedScoresForStudent(req.student) });
 };

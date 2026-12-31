@@ -1,8 +1,9 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { check, email, fields, text } from "../helpers/platform.js";
-import { ClassArm, Subject } from "../models/academics.model.js";
+import { ClassArm, Enrollment, Subject } from "../models/academics.model.js";
 import Parent from "../models/parent.model.js";
+import Student from "../models/student.model.js";
 import { ClassOfferings, SubjectSelection, SubjectChangeRequest } from "../models/teaching.model.js";
 import { dateOnly, requireVersion } from "../services/academics.service.js";
 import { recordId, reserveGuardianSlot } from "../services/family.service.js";
@@ -225,11 +226,12 @@ export const changeStudentSubjects: RequestHandler = async (req, res) => {
 export const listSubjectChangeRequests: RequestHandler = async (req, res) => {
   const context = await teachingContext(req, undefined, true);
   check(!context.subjectId, "Only class teachers can review subject change requests", 403);
-  const roster = await classRoster(context);
-  const requests = await SubjectChangeRequest.find({ ...context.scope, enrollmentId: { $in: roster.map(({ enrollmentId }) => enrollmentId) }, status: "pending" }).sort({ createdAt: 1 }).lean();
+  const requests = await SubjectChangeRequest.find({ ...context.scope, status: "pending" }).sort({ createdAt: 1 }).lean();
   const subjects = await Subject.find({ _id: { $in: requests.flatMap(({ requestedSubjectIds }) => requestedSubjectIds) } }).select("name").lean();
+  const students = await Student.find({ _id: { $in: requests.map(({ studentId }) => studentId) } }).select("firstName lastName").lean();
   const names = new Map(subjects.map((subject) => [String(subject._id), subject.name]));
-  res.json({ status: "success", data: requests.map((item) => ({ ...item, requestedSubjects: item.requestedSubjectIds.map((id) => names.get(String(id)) ?? "Subject"), studentName: roster.find(({ enrollmentId }) => enrollmentId.equals(item.enrollmentId))?.name ?? "Student" })) });
+  const studentNames = new Map(students.map((student) => [String(student._id), `${student.firstName} ${student.lastName}`.trim()]));
+  res.json({ status: "success", data: requests.map((item) => ({ ...item, requestedSubjects: item.requestedSubjectIds.map((id) => names.get(String(id)) ?? "Subject"), studentName: studentNames.get(String(item.studentId)) ?? "Student" })) });
 };
 
 export const reviewSubjectChangeRequest: RequestHandler = async (req, res) => {
@@ -240,9 +242,8 @@ export const reviewSubjectChangeRequest: RequestHandler = async (req, res) => {
   await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session, true);
     check(!context.subjectId, "Only class teachers can review subject change requests", 403);
-    const roster = await classRoster(context, session);
     const request = await SubjectChangeRequest.findOne({ _id: requestId, ...context.scope, status: "pending" }).session(session);
-    check(request && roster.some(({ enrollmentId }) => enrollmentId.equals(request.enrollmentId)), "Pending request not found for this class", 404);
+    check(request && await Enrollment.exists({ _id: request.enrollmentId, studentId: request.studentId, ...context.scope }).session(session), "Pending request not found for this class", 404);
     if (req.body.decision === "approve") {
       const offerings = await ClassOfferings.findOne({ ...context.scope, departmentId: request.departmentId ?? null }).session(session).lean();
       check(offerings && offerings.version === request.offeringsVersion, "Class offerings changed. Ask the student to submit the request again.", 409);

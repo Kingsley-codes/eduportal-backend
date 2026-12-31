@@ -2,6 +2,7 @@ import type { ClientSession, Types } from "mongoose";
 import { check, fields, text } from "../helpers/platform.js";
 import {
   CourseworkScore,
+  CourseworkSubmission,
   GradingScale,
   Scorebook,
   TermReport,
@@ -61,15 +62,11 @@ export async function changeScores(
   actor: Types.ObjectId,
   session: ClientSession,
 ) {
-  check(
-    context.subjectId,
-    "Only the assigned subject teacher can enter marks",
-    403,
-  );
   requireVersion(body.version, book.version);
   const id = recordId(componentId);
   const component = book.components.find(({ _id }) => _id.equals(id));
   check(component, "Assessment component unavailable", 404);
+  check(context.subjectId || (component.kind === "assignment" && component.task), "Only the assigned subject teacher can enter marks for this assessment", 403);
   const input = body.changes;
   check(
     Array.isArray(input) && input.length > 0 && input.length <= 500,
@@ -108,6 +105,11 @@ export async function changeScores(
     "All students must take this subject",
     409,
   );
+  if (!context.subjectId) {
+    const submitted = await CourseworkSubmission.find({ bookId: book._id, componentId: id, enrollmentId: { $in: ids } }).select("enrollmentId").session(session).lean();
+    const submittedIds = new Set(submitted.map(({ enrollmentId }) => String(enrollmentId)));
+    check(ids.every((enrollmentId) => submittedIds.has(String(enrollmentId))), "Only submitted assignments can be graded", 409);
+  }
   check(
     !(await TermReport.exists({
       ...context.scope,

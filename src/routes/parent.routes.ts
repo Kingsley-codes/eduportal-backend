@@ -16,7 +16,7 @@ import {
   changeClassMessage,
   changeClassNotice,
 } from "../controllers/class-communication.controller.js";
-import { childAssignments, childAttendance, childProfile, childResults, childSubjects } from "../controllers/family-academics.controller.js";
+import { childAssignments, childAttendance, childProfile, childResults, childScores, childSubjects } from "../controllers/family-academics.controller.js";
 import { initializePayment, parentFeeLedger, verifyOwnPayment } from "../controllers/payments.controller.js";
 import { changeTicketMessage, createParentTicket, listParentTickets, parentTicketMessage, resolveParentTicket } from "../controllers/support.controller.js";
 import { readCalendar } from "../controllers/calendar.controller.js";
@@ -37,6 +37,7 @@ router.get("/fees/payments/:reference/verify", parentActiveAuthenticate, verifyO
 router.get("/children/:studentId/profile", parentAuthenticate, childProfile(true));
 router.get("/children/:studentId/attendance", parentAuthenticate, childAttendance(true));
 router.get("/children/:studentId/assignments", parentAuthenticate, childAssignments(true));
+router.get("/children/:studentId/scores", parentAuthenticate, childScores(true));
 router.get("/children/:studentId/subjects", parentAuthenticate, childSubjects(true));
 router.get("/children/:studentId/results", parentAuthenticate, childResults(true));
 router.get("/contacts", parentAuthenticate, listParentContacts);

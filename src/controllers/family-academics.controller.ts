@@ -9,6 +9,7 @@ import Student from "../models/student.model.js";
 import { recordId } from "../services/family.service.js";
 import { netPaidForAssessment } from "../services/fee-assessments.service.js";
 import { studentOffering } from "./student-subjects.controller.js";
+import { publishedScoresForStudent } from "./student-scores.controller.js";
 
 async function allowedStudent(studentId: ReturnType<typeof recordId>, parentId?: ReturnType<typeof recordId>) {
   if (parentId) check(await Parent.exists({ _id: parentId, status: "active", children: studentId }), "This child is not linked to your account", 403);
@@ -66,15 +67,21 @@ export function childAssignments(parent = false): RequestHandler {
       CourseworkSubmission.find({ studentId, bookId: { $in: books.map(({ _id }) => _id) } }).select("bookId componentId createdAt").lean(),
       CourseworkScore.find({ enrollmentId, bookId: { $in: books.map(({ _id }) => _id) } }).select("bookId componentId units feedback").lean(),
     ]);
-    const assessment = await FeeAssessment.findOne({ studentId, termId: choice.selector.termId, status: "configured" }).lean();
-    const ledger = assessment ? await FeeLedgerEntry.find({ assessmentId: assessment._id, status: "successful" }).lean() : [];
-    const resultsAllowed = Boolean(assessment && netPaidForAssessment(assessment.totalKobo, ledger) >= assessment.totalKobo);
     res.json({ status: "success", data: tasks.map((task) => ({ ...task,
       submittedAt: submissions.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId))?.createdAt ?? null,
       overdue: task.overdue,
-      graded: resultsAllowed && scores.some((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)),
-      score: resultsAllowed ? scores.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)) ?? null : null,
+      graded: scores.some((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)),
+      score: scores.find((x) => x.bookId.equals(task.bookId) && x.componentId.equals(task.componentId)) ?? null,
     })) });
+  };
+}
+
+export function childScores(parent = false): RequestHandler {
+  return async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    const studentId = recordId(req.params.studentId);
+    await allowedStudent(studentId, parent ? req.parent : undefined);
+    res.json({ status: "success", data: await publishedScoresForStudent(studentId) });
   };
 }
 
