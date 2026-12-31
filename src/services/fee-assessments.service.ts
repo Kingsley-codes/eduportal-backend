@@ -145,7 +145,16 @@ export async function assessTermFees(
       const fee = findFee(item);
       const filter = { studentId: item.studentId, termId };
       const charges = fee
-        ? { structureId: fee._id, items: fee.items, totalKobo: fee.totalKobo }
+        ? {
+            structureId: fee._id,
+            items: fee.items,
+            totalKobo: fee.items.reduce(
+              (sum, line) => sum + (line.optional ? 0 : line.amountKobo),
+              0,
+            ),
+            optionalItemNames: [],
+            optionalItemsLocked: false,
+          }
         : {};
       if (fillMissingFor) {
         const status = existing.get(String(item.studentId));

@@ -120,6 +120,58 @@ async function assessmentBalance(
   };
 }
 
+async function lockOptionalItems(
+  assessmentId: mongoose.Types.ObjectId,
+  input: unknown,
+  session?: mongoose.ClientSession,
+) {
+  check(Array.isArray(input), "Choose optional fee items before payment");
+  const requested = input.map((item) => text(item, "Optional fee item", 100)).sort();
+  check(new Set(requested).size === requested.length, "Choose each optional fee item once");
+  const assessment = await FeeAssessment.findById(assessmentId)
+    .session(session ?? null)
+    .lean();
+  check(assessment?.status === "configured", "Fee assessment unavailable", 404);
+  const current = [...(assessment.optionalItemNames ?? [])].sort();
+  if (assessment.optionalItemsLocked) {
+    check(
+      current.length === requested.length && current.every((name, index) => name === requested[index]),
+      "Optional fee choices are fixed after a payment is started or recorded",
+      409,
+    );
+    return assessment;
+  }
+  const optionalItems = assessment.items.filter((item) => item.optional);
+  check(
+    requested.every((name) => optionalItems.some((item) => item.name === name)),
+    "One of the selected optional fee items is unavailable",
+    409,
+  );
+  const selected = new Set(requested);
+  const totalKobo = assessment.items.reduce(
+    (sum, item) => sum + (!item.optional || selected.has(item.name) ? item.amountKobo : 0),
+    0,
+  );
+  check(Number.isSafeInteger(totalKobo), "The selected fee total is invalid", 409);
+  const saved = await FeeAssessment.findOneAndUpdate(
+    { _id: assessmentId, optionalItemsLocked: { $ne: true } },
+    { $set: { optionalItemNames: requested, optionalItemsLocked: true, totalKobo } },
+    { ...(session ? { session } : {}), returnDocument: "after" },
+  ).lean();
+  if (saved) return saved;
+  const concurrent = await FeeAssessment.findById(assessmentId)
+    .session(session ?? null)
+    .lean();
+  check(concurrent, "Fee assessment unavailable", 404);
+  const concurrentNames = [...(concurrent.optionalItemNames ?? [])].sort();
+  check(
+    concurrent.optionalItemsLocked && concurrentNames.length === requested.length && concurrentNames.every((name, index) => name === requested[index]),
+    "Optional fee choices are fixed after a payment is started or recorded",
+    409,
+  );
+  return concurrent;
+}
+
 async function requireParentChild(
   parentId: mongoose.Types.ObjectId,
   studentId: mongoose.Types.ObjectId,
@@ -153,15 +205,17 @@ export const initializePayment: RequestHandler = async (req, res) => {
     "Flutterwave return URL is not configured",
     503,
   );
-  fields(req.body, ["assessmentId", "amountKobo"]);
+  fields(req.body, ["assessmentId", "amountKobo", "optionalItemNames"]);
   const assessmentId = recordId(req.body.assessmentId);
   const amountKobo = req.body.amountKobo;
   check(
     Number.isSafeInteger(amountKobo) && amountKobo > 0,
     "Enter a positive whole amount in kobo",
   );
+  const beforeSelection = await assessmentBalance(assessmentId);
+  await requireParentChild(req.parent!, beforeSelection.assessment.studentId);
+  await lockOptionalItems(assessmentId, req.body.optionalItemNames ?? []);
   const { assessment, balanceKobo } = await assessmentBalance(assessmentId);
-  await requireParentChild(req.parent!, assessment.studentId);
   check(
     amountKobo <= balanceKobo,
     "Amount exceeds the outstanding balance",
@@ -248,12 +302,14 @@ export const initializePayment: RequestHandler = async (req, res) => {
 export const initializeStudentPayment: RequestHandler = async (req, res) => {
   const secretKey = config();
   check(process.env.FLUTTERWAVE_REDIRECT_URL, "Flutterwave return URL is not configured", 503);
-  fields(req.body, ["assessmentId", "amountKobo"]);
+  fields(req.body, ["assessmentId", "amountKobo", "optionalItemNames"]);
   const assessmentId = recordId(req.body.assessmentId);
   const amountKobo = req.body.amountKobo;
   check(Number.isSafeInteger(amountKobo) && amountKobo > 0, "Enter a positive whole amount in kobo");
+  const beforeSelection = await assessmentBalance(assessmentId);
+  check(String(beforeSelection.assessment.studentId) === String(req.student), "This fee assessment does not belong to you", 403);
+  await lockOptionalItems(assessmentId, req.body.optionalItemNames ?? []);
   const { assessment, balanceKobo } = await assessmentBalance(assessmentId);
-  check(String(assessment.studentId) === String(req.student), "This fee assessment does not belong to you", 403);
   check(amountKobo <= balanceKobo, "Amount exceeds the outstanding balance", 409);
   const student = await Student.findById(req.student).select("email firstName lastName").lean();
   check(student, "Student account unavailable", 404);
@@ -651,6 +707,7 @@ export const recordManualPayment: RequestHandler = async (req, res) => {
   fields(req.body, [
     "assessmentId",
     "amountKobo",
+    "optionalItemNames",
     "method",
     "reference",
     "notes",
@@ -666,10 +723,8 @@ export const recordManualPayment: RequestHandler = async (req, res) => {
   check(method === "cash" || method === "transfer", "Choose cash or transfer");
   const paidById = recordId(req.body.paidById);
   const entry = await mongoose.connection.transaction(async (session) => {
-    const { assessment, balanceKobo } = await assessmentBalance(
-      assessmentId,
-      session,
-    );
+    await lockOptionalItems(assessmentId, req.body.optionalItemNames ?? [], session);
+    const { assessment, balanceKobo } = await assessmentBalance(assessmentId, session);
     check(
       amountKobo <= balanceKobo,
       "Amount exceeds the outstanding balance",

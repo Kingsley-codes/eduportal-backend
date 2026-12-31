@@ -40,19 +40,21 @@ function feeItems(input: unknown) {
     "Enter 1 to 50 fee items",
   );
   const items = input.map((value: unknown) => {
-    fields(value, ["name", "description", "amountKobo"]);
+    fields(value, ["name", "description", "amountKobo", "optional"]);
     const line = value as Record<string, unknown>;
     const amount = line.amountKobo;
     check(
       typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0,
       "Fee amounts must be whole kobo and cannot be negative",
     );
+    check(line.optional === undefined || typeof line.optional === "boolean", "Choose whether each fee item is optional");
     return {
       name: text(line.name, "Fee item"),
       description: line.description
         ? text(line.description, "Description", 300)
         : "",
       amountKobo: amount,
+      optional: line.optional === true,
     };
   });
   check(

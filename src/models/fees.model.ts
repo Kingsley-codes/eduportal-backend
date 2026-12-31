@@ -5,6 +5,7 @@ const feeItem = new Schema(
   {
     name: { type: String, required: true },
     description: String,
+    optional: { type: Boolean, default: false },
     amountKobo: {
       type: Number,
       required: true,
@@ -122,6 +123,8 @@ const assessment = new Schema(
       type: Number,
       default: 0,
     },
+    optionalItemNames: { type: [String], default: [] },
+    optionalItemsLocked: { type: Boolean, default: false },
     status: {
       type: String,
       required: true,
