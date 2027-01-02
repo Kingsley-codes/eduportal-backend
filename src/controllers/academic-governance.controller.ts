@@ -43,7 +43,7 @@ export const readAcademicOversight: RequestHandler = async (req, res) => {
   const subjectMap = new Map(subjects.map((item) => [String(item._id), item]));
   const items = await Promise.all(books.map(async (book) => {
     const scope = { sessionId: book.sessionId, termId: book.termId, armId: book.armId };
-    const enrollmentRows = await Enrollment.find(scope).select("_id studentId departmentId").lean();
+    const enrollmentRows = await Enrollment.find({sessionId:scope.sessionId, $or:[{armId:scope.armId},{armId:null,levelId:scope.armId}]}).select("_id studentId departmentId").lean();
     const studentRows = await Student.find({ _id: { $in: enrollmentRows.map((row) => row.studentId) } }).select("firstName lastName StudentID studentID status").lean();
     const offerings = await ClassOfferings.findOne(scope).lean();
     const selections = await SubjectSelection.find(scope).select("enrollmentId optionalSubjectIds").lean();
@@ -64,7 +64,7 @@ export const readAcademicOversight: RequestHandler = async (req, res) => {
       subjectId: book.subjectId,
       sessionName: session?.name ?? "Session",
       termName: term?.name ?? "Term",
-      className: `${levelMap.get(String(arm?.levelId)) ?? "Class"} ${arm?.name ?? ""}`.trim(),
+      className: `${levelMap.get(String(arm?.levelId ?? book.armId)) ?? "Class"} ${arm?.name ?? ""}`.trim(),
       subjectName: subjectMap.get(String(book.subjectId))?.name ?? "Subject",
       subjectCode: subjectMap.get(String(book.subjectId))?.code ?? "",
       version: book.version,
@@ -209,14 +209,14 @@ export const readAcademicStudent: RequestHandler = async (req, res) => {
   const [reports, attendance, books, subjects, sessions, arms] = await Promise.all([
     TermReport.find({ studentId: id }).sort({ createdAt: -1 }).lean(),
     AttendanceRegister.find({ "entries.studentId": id }).sort({ date: -1 }).lean(),
-    enrollments.length ? Scorebook.find({ $or: enrollments.map((item) => ({ sessionId: item.sessionId, termId: item.termId, armId: item.armId ?? null })) } as never).lean() : Promise.resolve([]),
+    enrollments.length ? Scorebook.find({ $or: enrollments.map((item) => ({sessionId:item.sessionId,armId:{$in:[item.armId ?? item.levelId,...(item.placementHistory ?? []).map((p) => p.armId ?? p.levelId)]}})) }).lean() : Promise.resolve([]),
     Subject.find().select("name code").lean(),
     AcademicSession.find({ _id: { $in: enrollments.map((item) => item.sessionId) } }).select("name terms").lean(),
     ClassArm.find({ _id: { $in: enrollments.map((item) => item.armId) } }).select("name levelId").lean(),
   ]);
   const scoreRows = await CourseworkScore.find({ bookId: { $in: books.map((book) => book._id) }, enrollmentId: { $in: enrollments.map((item) => item._id) } }).lean();
   const [levels, actors] = await Promise.all([
-    ClassLevel.find({ _id: { $in: arms.map((arm) => arm.levelId) } }).select("name").lean(),
+    ClassLevel.find({ _id: { $in: [...arms.map((arm) => arm.levelId),...enrollments.map((e) => e.levelId)] } }).select("name").lean(),
     AuditLog.find({ targetType: "attendance register", targetId: { $in: attendance.map((item) => item._id) }, action: "attendance corrected" }).select("targetId timestamp details teacher admin").sort({ timestamp: -1 }).limit(500).populate("teacher", "firstName lastName").populate("admin", "firstName lastName").lean(),
   ]);
   const subjectMap = new Map(subjects.map((item) => [String(item._id), item]));
@@ -227,7 +227,7 @@ export const readAcademicStudent: RequestHandler = async (req, res) => {
   for (const actor of actors) attendanceHistory.set(String(actor.targetId), [...(attendanceHistory.get(String(actor.targetId)) ?? []), actor]);
   const data = {
     student,
-    enrollments: enrollments.map((item) => ({ ...item, sessionName: sessionMap.get(String(item.sessionId))?.name ?? "Session", termName: sessionMap.get(String(item.sessionId))?.terms.find((term) => term._id.equals(item.termId))?.name ?? "Term", levelName: levelMap.get(String(armMap.get(String(item.armId))?.levelId)) ?? "Class", armName: armMap.get(String(item.armId))?.name ?? "" })),
+    enrollments: enrollments.map((item) => ({ ...item, sessionName: sessionMap.get(String(item.sessionId))?.name ?? "Session", termName: sessionMap.get(String(item.sessionId))?.terms.find((term) => term._id.equals(item.termId))?.name ?? "Term", levelName: levelMap.get(String(item.levelId)) ?? "Class", armName: armMap.get(String(item.armId))?.name ?? "" })),
     reports,
     scores: scoreRows.map((score) => ({ ...score, book: books.find((book) => book._id.equals(score.bookId)), subject: subjectMap.get(String(books.find((book) => book._id.equals(score.bookId))?.subjectId)) })),
     attendance: attendance.map((register) => ({ ...register, className: `${levelMap.get(String(armMap.get(String(register.armId))?.levelId)) ?? "Class"} ${armMap.get(String(register.armId))?.name ?? ""}`.trim(), subjectName: register.subjectId ? subjectMap.get(String(register.subjectId))?.name ?? "Subject" : "Class register", entry: register.entries.find((entry) => entry.studentId.equals(id)), corrections: attendanceHistory.get(String(register._id)) ?? [] })),

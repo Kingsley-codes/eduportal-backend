@@ -1,3 +1,4 @@
+import { validateTimetable } from "../services/timetable.service.js";
 import mongoose, { type ClientSession, type Types } from "mongoose";
 import type { RequestHandler } from "express";
 import {
@@ -460,12 +461,12 @@ export const setAssignment: RequestHandler = async (req, res) => {
         .session(session)
         .lean());
     check(
-      teacher && arm && (!subjectId || subject),
+      teacher && (!subjectId || subject),
       "Select an active teacher, class and subject",
       409,
     );
     const { className } = await validatePlacement(
-      { levelId: arm.levelId, armId, departmentId: null },
+      { levelId: arm?.levelId ?? armId, armId: arm ? armId : null, departmentId: null },
       session,
     );
     const slot = { sessionId, termId, armId, subjectId };
@@ -492,6 +493,7 @@ export const setAssignment: RequestHandler = async (req, res) => {
       teacherName: `${teacher.firstName} ${teacher.lastName}`,
       ...(subject ? { subjectName: subject.name } : {}),
     }).save({ session });
+    await validateTimetable({sessionId,termId}, session);
     await audit(
       session,
       req.admin!,

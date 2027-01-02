@@ -11,7 +11,7 @@ import Admin from "../src/models/admin.model.js";
 import Teacher from "../src/models/teacher.model.js";
 import AuditLog, { backfillAuditReferences } from "../src/models/audit.log.model.js";
 import { AcademicSession, ClassArm, ClassLevel, Enrollment, Subject, TeacherAssignment } from "../src/models/academics.model.js";
-import { FeeStructure } from "../src/models/fees.model.js";
+import { FeeAssessment, FeeStructure } from "../src/models/fees.model.js";
 import Parent from "../src/models/parent.model.js";
 import Student from "../src/models/student.model.js";
 import { schoolDate } from "../src/services/academics.service.js";
@@ -388,6 +388,39 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
 
   const mathDuty = await TeacherAssignment.create({ ...scope, teacherId: teacher._id, subjectId: math!._id, subjectName: math!.name });
   const mathPath = `${base}/${mathDuty._id}`;
+  const weekday = new Date(today+"T00:00:00Z").getUTCDay();
+  const hours = {version:0,days:[{day:weekday,opens:"07:30",starts:"08:00",closes:"15:00",breaks:[{start:"10:00",end:"10:30"}]}]};
+  assert.equal((await request("/api/admin/timetable","PATCH",hours)).status,200);
+  const saveWeekly = (path:string,expected:number,start:string,end:string,id=teacher._id,version=0) =>
+    expectTeacher(path+"/meetings",expected,"PATCH",{version,weekly:[{day:weekday,start,end}]},id);
+  await saveWeekly(subjectPath,409,"09:30","10:10",teacher._id,1);
+  await saveWeekly(subjectPath,200,"09:00","09:30",teacher._id,1);
+  const musicDuty = await TeacherAssignment.create({...scope,teacherId:other._id,subjectId:music!._id,subjectName:"Music"});
+  await saveWeekly(base+"/"+musicDuty._id,200,"09:00","09:30",other._id);
+  await saveWeekly(mathPath,409,"09:05","09:15");
+  const third = await Teacher.create({firstName:"Math",lastName:"Teacher",email:"math@example.test",status:"active"});
+  await TeacherAssignment.updateOne({_id:mathDuty._id},{teacherId:third._id});
+  await saveWeekly(mathPath,409,"09:05","09:15",third._id);
+  await TeacherAssignment.updateOne({_id:mathDuty._id},{teacherId:teacher._id});
+  const otherArm = new mongoose.Types.ObjectId();
+  const secondDuty = await TeacherAssignment.create({...scope,armId:otherArm,teacherId:teacher._id,subjectId:art!._id,subjectName:"Art"});
+  const {ClassOfferings} = await import("../src/models/teaching.model.js");
+  await ClassOfferings.create({...scope,armId:otherArm,version:1,deadline,subjects:[{subjectId:art!._id,name:"Art",compulsory:false}]});
+  await saveWeekly(base+"/"+secondDuty._id,409,"09:00","09:30");
+  await saveWeekly(mathPath,200,"09:30","10:00");
+  await expectTeacher(mathPath+"/meetings",200,"PATCH",{version:1,weekly:[{day:weekday,start:"09:30",end:"10:00"},{day:weekday,start:"11:00",end:"11:30"}]});
+  await expectTeacher(mathPath+"/attendance",409,"PATCH",{...register,period:"09:45"});
+  await expectTeacher(mathPath+"/attendance",200,"PATCH",{...register,period:"09:30"});
+  await expectTeacher(mathPath+"/attendance",200,"PATCH",{...register,version:1,period:"11:00",presentIds:[]});
+  assert.equal((await expectTeacher(mathPath+"/attendance?date="+today+"&period=09:30",200)).entries[0].present,true);
+  assert.equal((await expectTeacher(mathPath+"/attendance?date="+today+"&period=11:00",200)).entries[0].present,false);
+  const table = await (await request("/api/student/timetable","GET",undefined,studentCookie)).json();
+  assert.equal(table.data.rows.length,4);
+  const linkedCookie = "parent_token="+signAccessToken(String(parent._id),"parent",0)+"; csrf_token=test-csrf";
+  assert.equal((await (await request("/api/parent/timetable?studentId="+students[0]!._id,"GET",undefined,linkedCookie)).json()).data.rows.length,4);
+  assert.equal((await request("/api/parent/timetable?studentId="+students[1]!._id,"GET",undefined,linkedCookie)).status,404);
+  assert.equal((await request("/api/admin/timetable","PATCH",{...hours,version:1,days:[{...hours.days[0],closes:"09:45",breaks:[]}]})).status,409);
+
   await expectTeacher(`${classPath}/subjects`, 200, "POST", { ...change, subjectIds: [music!._id], operation: "remove" });
   const assessment = { version: 0, components: [
     { label: "Portfolio", kind: "assignment", marks: "40" }, { label: "Exam", kind: "exam", marks: "60" },
@@ -482,6 +515,9 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   const classExam = component(classPath, artBook, 1);
   await expectTeacher(`${classExam}/scores`, 403, "PATCH", { version: 7, changes: scores("55") });
   await expectTeacher(`${component(classPath, artBook, 1)}/publication`, 200, "PATCH", { version: 7, published: true });
+  assert.equal((await readScores()).some(({assessment}) => assessment === "Exam"), false, "Exam marks require a settled assessment");
+  await FeeAssessment.create(enrollments.map((enrollment) => ({ studentId:enrollment.studentId,enrollmentId:enrollment._id,
+    sessionId:year._id,termId,sessionName:year.name,termName:"First term",className:"JSS 1 Blue",status:"configured",totalKobo:0 })));
   assert.equal((await readScores(studentCookie, `?studentId=${students[1]!._id}`)).find(({ assessment }) => assessment === "Exam")?.units, 5500);
   const otherStudentCookie = `student_token=${signAccessToken(String(students[1]!._id), "student", 0)}; csrf_token=test-csrf`;
   assert.equal((await readScores(otherStudentCookie)).find(({ assessment }) => assessment === "Exam")?.units, 4800);
@@ -503,7 +539,9 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   const reviewPath = `/api/admin/reports/${report._id}`;
   assert.equal((await request(reviewPath, "PATCH", { version: 1, decision: "return", reason: "Expand the comment" })).status, 200);
   await expectTeacher(reportPath, 200, "PATCH", { version: 2, comment: "Good participation in practical sessions", submit: true });
-  assert.equal((await request(reviewPath, "PATCH", { version: 3, decision: "approve" })).status, 200);
+  assert.equal(report.snapshot.position, 1);
+  assert.equal((await request("/api/admin/reports/approve","POST",{reports:[{id:report._id,version:3},{id:new mongoose.Types.ObjectId(),version:0}]})).status,404);
+  assert.equal((await request("/api/admin/reports/approve","POST",{reports:[{id:report._id,version:3}]})).status,200);
   assert.equal((await request(reviewPath, "PATCH", { version: 4, decision: "publish" })).status, 200);
   await expectTeacher(`${portfolio}/scores`, 409, "PATCH", { version: 8, changes: scores("35"), reason: "Would change a published report" });
 
@@ -519,7 +557,9 @@ test("teacher workspace scopes rosters, coursework, reports and communication", 
   assert.equal((await expectTeacher(thread, 200)).length, 2);
   await expectTeacher(`${classPath}/notices`, 201, "POST", { title: "Class notice", body: "Bring your books.", audience: "both" });
   assert.equal((await (await request("/api/student/notices", "GET", undefined, studentCookie)).json()).data.length, 1);
-  assert.equal((await (await request("/api/parent/notices", "GET", undefined, parentCookie)).json()).data.length, 1);
+  const notices = (await (await request("/api/parent/notices", "GET", undefined, parentCookie)).json()).data;
+  assert.ok(notices.some((item: {title:string}) => item.title === "Student link approved"));
+  assert.ok(notices.some((item: {title:string}) => item.title === "Class notice"));
   await Parent.updateOne({ _id: parent._id }, { $pull: { children: students[0]!._id } });
   assert.equal((await request(familyThread, "GET", undefined, parentCookie)).status, 404);
 
@@ -1089,4 +1129,60 @@ test("Records directory contains names only and records admins cannot access sta
     (await request("/api/admin/staff/admin/" + adminId)).status,
     403,
   );
+});
+
+test("family decisions, targeted alerts and effective-dated placements",async () => {
+  const student = await Student.create({firstName:"Ada",lastName:"Learner",email:"ada@example.test",status:"pending",password:pass});
+  const parent = await Parent.create({firstName:"Ada",lastName:"Guardian",email:"family@example.test",status:"active",pendingChildren:[student._id]});
+  const parentCookie = "parent_token="+signAccessToken(String(parent._id),"parent",0)+"; csrf_token=test-csrf";
+  const level = await ClassLevel.create({name:"JSS 1",key:"jss1",rank:1});
+  const next = await ClassLevel.create({name:"JSS 2",key:"jss2",rank:2});
+  const studentPath="/api/admin/students/"+student._id;
+  const relation="/api/admin/parents/"+parent._id+"/children/"+student._id;
+  async function check(path:string,status:number,method:string,body?:object,cookie=adminCookie) {
+    const response=await request(path,method,body,cookie);
+    const result=await response.text();
+    assert.equal(response.status,status,result);
+    return result ? JSON.parse(result).data : undefined;
+  }
+  await check(studentPath+"/placement",200,"PATCH",{operation:"correct",levelId:level._id,reason:"Applicant correction"});
+  assert.equal((await Student.findById(student._id))?.class,"JSS 1");
+  await check(relation,200,"PATCH",{decision:"reject"});
+  await Student.updateOne({_id:student._id},{status:"active"});
+  const current=await Parent.findById(parent._id).orFail();
+  await check(relation+"/override",200,"PATCH",{version:current.__v,decision:"approved",reason:"Guardian documents verified"});
+  await check(relation+"/override",409,"PATCH",{version:current.__v,decision:"rejected",reason:"Stale request"});
+  const admissionsAdmin = await Admin.create({firstName:"Review",lastName:"Admin",email:"admissions@example.test",role:"admissions",status:"active"});
+  const admissionsCookie = "admin_token="+signAccessToken(String(admissionsAdmin._id),"admin",0)+"; csrf_token=test-csrf";
+  await check(relation+"/override",403,"PATCH",{decision:"rejected",reason:"No authority",version:current.__v+1},admissionsCookie);
+  const audit = await AuditLog.findOne({action:"guardian decision overridden",targetId:parent._id}).lean();
+  assert.equal(audit?.details?.before.status,"rejected");
+  assert.equal(audit?.details?.after.status,"approved");
+  const notices=await check("/api/parent/notices",200,"GET",undefined,parentCookie);
+  assert.deepEqual(new Set(notices.map((n:{title:string}) => n.title)),new Set(["Student link rejected","Student link approved"]));
+  const year=await AcademicSession.create({name:"School year",key:"year",start:"2026-09-01",end:"2027-07-01",terms:[{name:"Term",start:"2026-09-01",end:"2027-07-01"}]});
+  await School.updateOne({_id:"school"},{activeSessionId:year._id,activeTermId:year.terms[0]!._id});
+  const enrollment=await Enrollment.create({studentId:student._id,sessionId:year._id,termId:year.terms[0]!._id,levelId:level._id,className:level.name});
+  await check(studentPath+"/placement",200,"PATCH",{operation:"promote",levelId:next._id,reason:"Confirmed advancement"});
+  const moved=await Enrollment.findById(enrollment._id).orFail();
+  assert.equal(moved.placementHistory[0]?.className,level.name);
+  assert.equal(moved.placementHistory[0]?.effectiveTo?.getTime(),moved.placementSince?.getTime());
+  await check("/api/admin/notifications",202,"POST",{targets:["parents","students"],emails:[parent.email],title:"Family meeting",body:"Meeting confirmed."});
+  assert.equal(await EmailJob.countDocuments({subject:"Family meeting",to:parent.email}),1);
+  assert.equal(await EmailJob.countDocuments({subject:"Family meeting",to:student.email}),0);
+  await check("/api/parent/support-tickets",201,"POST",{category:"general",subject:"School hours",body:"Please confirm closing time"},parentCookie);
+  assert.equal(await EmailJob.countDocuments({accountId:adminId,subject:"Support ticket assigned to your department"}),1);
+  const teacher=await Teacher.create({firstName:"Test",lastName:"Teacher",email:"teacher@example.test",status:"active"});
+  const teacherCookie="teacher_token="+signAccessToken(String(teacher._id),"teacher",0)+"; csrf_token=test-csrf";
+  const staffPath="/api/admin/staff/teacher/"+teacher._id;
+  await check(staffPath,403,"PATCH",{firstName:"Changed",version:teacher.__v},admissionsCookie);
+  const suspendedUntil=new Date(Date.now()+3*86400000).toISOString();
+  const learner=await Student.findById(student._id).orFail();
+  await check(studentPath,200,"PATCH",{status:"suspended",suspendedUntil,reason:"Temporary suspension",version:learner.__v});
+  assert.equal((await Student.findById(student._id))?.suspendedUntil?.toISOString(),suspendedUntil);
+  for(const [category,cookie] of [["teacher",teacherCookie],["parent",parentCookie]] as const)
+    await check("/api/"+category+"/push-subscription",204,"POST",{endpoint:"https://example.test/"+category,keys:{p256dh:"test-key",auth:"test-auth"}},cookie);
+  await check(staffPath,200,"PATCH",{firstName:"New",lastName:"Name",phone:"+2348012345678",version:teacher.__v});
+  const edited=await Teacher.findById(teacher._id).orFail();
+  assert.deepEqual([edited.firstName,edited.lastName,edited.phone],["New","Name","+2348012345678"]);
 });

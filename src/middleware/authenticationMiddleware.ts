@@ -195,7 +195,6 @@ export const parentAuthenticate: RequestHandler = createAuthMiddleware(
 export const adminAuthenticate: RequestHandler = createAuthMiddleware(
   "admin",
   (id) => Admin.findById(id).select("_id status +sessionVersion"),
-  true,
 );
 
 /** Strict authentication for GET endpoints that also perform a mutation. */
@@ -223,7 +222,7 @@ export function requireRole(allowedRoles: string[]) {
         });
       }
 
-      const accessError = userAccessError(user, req.method === "GET");
+      const accessError = userAccessError(user);
       if (accessError) {
         return res.status(403).json(accessError);
       }

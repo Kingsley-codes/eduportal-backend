@@ -1,6 +1,7 @@
+import { readTimetable, saveStructure } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { readGradingScale, saveGradingScale } from "../controllers/coursework.controller.js";
-import { listReviewReports, reviewTermReport } from "../controllers/term-reports.controller.js";
+import { approveReports, listReviewReports, reviewTermReport } from "../controllers/term-reports.controller.js";
 import {
   adminAuthenticate,
   requireRole,
@@ -55,6 +56,8 @@ const placement = requireRole(["superadmin", "admissions", "records"]);
 const finance = requireRole(["superadmin", "finance"]);
 const supportStaff = requireRole(["superadmin", "finance", "records", "admissions"]);
 
+router.get("/timetable", adminAuthenticate, readTimetable);
+router.patch("/timetable", adminAuthenticate, records, saveStructure);
 router.get("/calendar", adminAuthenticate, requireRole(["superadmin", "finance", "records", "admissions"]), readCalendar);
 router.get("/overview", adminAuthenticate, requireRole(["superadmin", "finance", "records", "admissions"]), adminOverview);
 
@@ -69,6 +72,7 @@ router.patch("/academic-oversight/scorebooks/:bookId/components/:componentId/cor
 router.get("/academic-records/students", adminAuthenticate, records, listAcademicStudents);
 router.get("/academic-records/students/:id", adminAuthenticate, records, readAcademicStudent);
 router.get("/reports", adminAuthenticate, records, listReviewReports);
+router.post("/reports/approve", adminAuthenticate, superOnly, approveReports);
 router.post("/reports/principal-comments", adminAuthenticate, superOnly, savePrincipalComments);
 router.post("/reports/:id/revision/publish", adminAuthenticate, records, publishCorrectedReport);
 router.post("/notifications", adminAuthenticate, requireRole(["superadmin", "admissions", "records"]), createAdminNotification);

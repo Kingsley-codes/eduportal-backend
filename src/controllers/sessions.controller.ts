@@ -11,10 +11,12 @@ import {
 } from "../models/academics.model.js";
 import { FeeStructure } from "../models/fees.model.js";
 import { School } from "../models/platform.model.js";
+import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import { check, fields, hashToken, text } from "../helpers/platform.js";
 import { recordId } from "../services/family.service.js";
 import { assessTermFees } from "../services/fee-assessments.service.js";
+import { publishRealtime } from "../services/realtime.service.js";
 import {
   audit,
   dateOnly,
@@ -727,5 +729,15 @@ export const executeRollover: RequestHandler = async (req, res) => {
     );
     return rollover;
   });
+  const priorStudentIds = await Enrollment.distinct("studentId", { sessionId: fromId });
+  const [parents, teacherIds] = await Promise.all([
+    priorStudentIds.length
+      ? Parent.find({ status: "active", children: { $in: priorStudentIds } }).select("_id").lean()
+      : Promise.resolve([]),
+    TeacherAssignment.distinct("teacherId", { sessionId: fromId }),
+  ]);
+  const event = { type: "class-context-changed" };
+  for (const parent of parents) publishRealtime("parent", String(parent._id), event);
+  for (const teacherId of teacherIds) publishRealtime("teacher", String(teacherId), event);
   res.json({ status: "success", data: result });
 };

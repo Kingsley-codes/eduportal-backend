@@ -1,8 +1,10 @@
+import { EmailJob } from "../models/platform.model.js";
+import { AccountNotification } from "../models/account-notification.model.js";
 import mongoose, { type ClientSession, type Types } from "mongoose";
 import validator from "validator";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
-import { check, email, fields, text } from "../helpers/platform.js";
+import { check, email, encrypt, fields, text } from "../helpers/platform.js";
 
 export const studentSummary =
   "firstName lastName class department StudentID studentID status";
@@ -100,4 +102,17 @@ export function checkUniqueEmail(error: unknown) {
     );
   }
   throw error;
+}
+
+export async function notifyParentLink(parentId: Types.ObjectId, studentId: Types.ObjectId, outcome: "linked" | "approved" | "rejected", session: ClientSession) {
+  const student = await Student.findById(studentId).select("firstName lastName").session(session).lean();
+  check(student, "Student unavailable", 404);
+  const name = [student.firstName, student.lastName].join(" ");
+  const body = outcome === "linked" ? name + " has been linked to your account." : "Your request to link " + name + " was " + outcome + ".";
+  if (outcome !== "linked") {
+    const parent = await Parent.findById(parentId).select("email").session(session).lean();
+    check(parent, "Parent unavailable",404);
+    await EmailJob.create([{accountId:parentId,category:"parent",to:parent.email,subject:"Update on your student link request",encryptedBody:encrypt(body)}],{session});
+  }
+  await AccountNotification.create([{ accountId: parentId, category: "parent", title: "Student link " + outcome, body }], { session });
 }

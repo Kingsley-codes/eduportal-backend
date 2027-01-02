@@ -1,3 +1,4 @@
+import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { teacherAuthenticate } from "../middleware/authenticationMiddleware.js";
 import { readCalendar } from "../controllers/calendar.controller.js";
@@ -44,6 +45,7 @@ import {
   readClassNotices,
   readTeacherNotes,
   replyTeacherNote,
+  savePushSubscription,
   changeClassMessage,
   changeTeacherNote,
   changeTeacherReply,
@@ -67,6 +69,9 @@ import {
 
 const router: Router = Router();
 
+router.post("/push-subscription", teacherAuthenticate, savePushSubscription("teacher"));
+router.delete("/push-subscription", teacherAuthenticate, savePushSubscription("teacher", true));
+router.get("/timetable", teacherAuthenticate, readTimetable);
 router.get("/calendar", teacherAuthenticate, readCalendar);
 router.get("/report-template", teacherAuthenticate, readReportTemplate);
 

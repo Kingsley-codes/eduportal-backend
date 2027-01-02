@@ -1,3 +1,4 @@
+import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { parentActiveAuthenticate, parentAuthenticate } from "../middleware/authenticationMiddleware.js";
 import {
@@ -24,6 +25,7 @@ import { readReportTemplate } from "../controllers/report-template.controller.js
 
 const router: Router = Router();
 
+router.get("/timetable", parentAuthenticate, readTimetable);
 router.get("/calendar", parentAuthenticate, readCalendar);
 router.get("/report-template", parentAuthenticate, readReportTemplate);
 

@@ -1,3 +1,4 @@
+import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { changeClassNotice, readClassNotices, savePushSubscription } from "../controllers/class-communication.controller.js";
 import { readStudentScores } from "../controllers/student-scores.controller.js";
@@ -32,6 +33,7 @@ import { readReportTemplate } from "../controllers/report-template.controller.js
 
 const router: Router = Router();
 
+router.get("/timetable", studentAuthenticate, readTimetable);
 router.get("/calendar", studentReadOnlyAuthenticate, readCalendar);
 router.get("/report-template", studentReadOnlyAuthenticate, readReportTemplate);
 

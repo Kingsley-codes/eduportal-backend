@@ -11,7 +11,7 @@ function configured() {
   return true;
 }
 
-export async function sendClassPush(principal: "student" | "parent", ids: string[]) {
+export async function sendClassPush(principal: "student" | "parent" | "teacher", ids: string[], url = "/"+principal+"/notifications") {
   if (!configured() || !ids.length) return;
   const subscriptions = await PushSubscription.find({ principal, accountId: { $in: ids } }).lean();
   await Promise.all(subscriptions.map(async (subscription) => {
@@ -19,7 +19,7 @@ export async function sendClassPush(principal: "student" | "parent", ids: string
       await webpush.sendNotification(subscription as Parameters<typeof webpush.sendNotification>[0], JSON.stringify({
         title: "New class notification",
         body: "You have a new school notification.",
-        url: `/${principal}/communication`,
+        url,
       }));
     } catch (error) {
       if ((error as { statusCode?: number }).statusCode === 404 || (error as { statusCode?: number }).statusCode === 410) {

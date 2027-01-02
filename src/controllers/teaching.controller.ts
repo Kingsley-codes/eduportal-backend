@@ -1,7 +1,9 @@
+import { validateTimetable } from "../services/timetable.service.js";
+import { notifyParentLink } from "../services/family.service.js";
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { check, email, fields, text } from "../helpers/platform.js";
-import { ClassArm, Enrollment, Subject } from "../models/academics.model.js";
+import { ClassArm, ClassLevel, Enrollment, Subject } from "../models/academics.model.js";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
 import { ClassOfferings, SubjectSelection, SubjectChangeRequest } from "../models/teaching.model.js";
@@ -72,7 +74,7 @@ export const saveOfferings: RequestHandler = async (req, res) => {
     const before = await ClassOfferings.findOne(scope).session(session).lean();
     requireVersion(req.body.version, before?.version ?? 0);
     const arm = await ClassArm.findById(scope.armId).session(session).lean();
-    check(arm?.active, "The assigned class is unavailable", 409);
+    check(arm?.active || (!arm && await ClassLevel.exists({_id:scope.armId,active:true}).session(session)), "The assigned class is unavailable", 409);
     const choices = await Subject.find({
       _id: { $in: entries.map(({ subjectId }) => subjectId) },
       active: true,
@@ -121,12 +123,13 @@ export const saveOfferings: RequestHandler = async (req, res) => {
         $set: {
           deadline,
           subjects,
-          departmentId: arm.departmentId ?? null,
+          departmentId: arm?.departmentId ?? null,
           version: (before?.version ?? 0) + 1,
         },
       },
       { upsert: true, returnDocument: "after", session, runValidators: true },
     ).lean();
+    await validateTimetable(scope, session);
     await teacherAudit(
       session,
       req.teacher!,
@@ -315,9 +318,8 @@ export const approveClassLink: RequestHandler = async (req, res) => {
         : { email: parentEmail }),
       status: "active",
     })
-      .select("children")
-      .session(session)
-      .lean();
+      .select("children pendingChildren childRequests __v")
+      .session(session);
     check(
       parent,
       parentId
@@ -331,15 +333,15 @@ export const approveClassLink: RequestHandler = async (req, res) => {
       409,
     );
     await reserveGuardianSlot(studentId, session);
-    await Parent.updateOne(
-      { _id: parent._id },
-      {
-        $pull: { pendingChildren: studentId },
-        $addToSet: { children: studentId },
-        $inc: { __v: 1 },
-      },
-      { session },
-    );
+    await notifyParentLink(parent._id, studentId, parentId ? "approved" : "linked", session);
+    parent.children.push(studentId);
+    parent.pendingChildren = parent.pendingChildren.filter((child) => !child.equals(studentId));
+    const request = parent.childRequests.find((r) => r.studentId.equals(studentId) && r.status === "pending");
+    const reviewedAt = new Date();
+    if (request) { request.status="approved"; request.reviewedAt=reviewedAt; }
+    else if (parentId) parent.childRequests.push({studentId,status:"approved",requestedAt:reviewedAt,reviewedAt});
+    parent.increment();
+    await parent.save({session});
     await teacherAudit(
       session,
       req.teacher!,

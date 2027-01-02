@@ -157,7 +157,7 @@ const ledgerEntry = new Schema(
     },
     provider: { type: String, enum: ["flutterwave", "manual"], required: true },
     providerReference: { type: String, sparse: true },
-    txRef: { type: String, sparse: true },
+    txRef: String,
     linkedEntryId: { type: objectId, default: null },
     method: String,
     notes: String,

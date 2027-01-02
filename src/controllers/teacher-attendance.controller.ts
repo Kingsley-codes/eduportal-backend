@@ -1,3 +1,4 @@
+import { validTime, validateTimetable, type Slot } from "../services/timetable.service.js";
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { check, fields, text } from "../helpers/platform.js";
@@ -65,6 +66,11 @@ export const readAttendance: RequestHandler = async (req, res) => {
   ]);
   const days = scheduledDays(context, meetings?.dates ?? []);
   const register = registers.find((item) => item.date === date);
+  const periods = new Map((register?.periods ?? []).map((period) => [period.start, {start:period.start,end:period.end}]));
+  if (meetings?.dates.includes(date) && !(register && !register.periods?.length))
+    for (const slot of meetings.weekly ?? []) if (slot.day === new Date(date+"T00:00:00Z").getUTCDay()) periods.set(slot.start,slot);
+  const periodStart = typeof req.query.period === "string" && periods.has(req.query.period) ? req.query.period : [...periods.keys()].sort()[0];
+  const savedPeriod = register?.periods?.find((p) => p.start === periodStart);
   const students = new Map(
     roster.map(({ studentId, name }) => [
       String(studentId),
@@ -72,7 +78,7 @@ export const readAttendance: RequestHandler = async (req, res) => {
     ]),
   );
   for (const saved of registers) {
-    for (const entry of saved.entries) {
+    for (const entry of (saved.periods?.length ? saved.periods.flatMap((p) => p.entries) : saved.entries)) {
       const key = String(entry.studentId);
       const total = students.get(key) ?? {
         name: entry.name,
@@ -84,15 +90,23 @@ export const readAttendance: RequestHandler = async (req, res) => {
     }
   }
   const recordedDates = registers.map((item) => item.date);
-  const recorded = new Set(recordedDates);
+  const missing = days.reduce((count, day) => {
+    const saved = registers.find((r) => r.date === day);
+    if (saved && !saved.periods?.length) return count;
+    const scheduled = meetings?.weekly?.filter((p) => p.day === new Date(day+"T00:00:00Z").getUTCDay()) ?? [];
+    return count + (scheduled.length ? scheduled.filter((p) => !saved?.periods?.some((record) => record.start === p.start)).length : Number(!saved));
+  },0);
   res.json({
     status: "success",
     data: {
       date,
       eligible: days.includes(date),
       version: register?.version ?? 0,
+      recorded: periodStart ? !!savedPeriod : !!register,
+      periods: [...periods.values()].sort((a,b) => a.start.localeCompare(b.start)),
+      periodStart,
       entries:
-        register?.entries ??
+        (periodStart ? savedPeriod?.entries : register?.entries) ??
         roster
           .filter(
             ({ joinedAt }) =>
@@ -106,16 +120,17 @@ export const readAttendance: RequestHandler = async (req, res) => {
             present: false,
           })),
       meetings: meetings?.dates ?? [],
+      weekly: meetings?.weekly ?? [],
       meetingVersion: meetings?.version ?? 0,
       recordedDates,
-      missing: days.filter((day) => !recorded.has(day)).length,
+      missing,
       summary: [...students.entries()].map(([id, total]) => ({ id, ...total })),
     },
   });
 };
 
 export const saveAttendance: RequestHandler = async (req, res) => {
-  fields(req.body, ["date", "rosterIds", "presentIds", "version", "reason"]);
+  fields(req.body, ["date", "rosterIds", "presentIds", "version", "reason", "period"]);
   const date = dateOnly(req.body.date, "Attendance date");
   const rosterIds = new Set(
     idList(req.body.rosterIds, "students", 500).map(String),
@@ -131,24 +146,23 @@ export const saveAttendance: RequestHandler = async (req, res) => {
       409,
     );
     const scope = registerScope(context);
-    if (context.subjectId) {
-      check(
-        await SubjectMeetings.exists({ ...scope, dates: date }).session(
-          session,
-        ),
-        "Schedule this subject meeting before marking attendance",
-        409,
-      );
-    }
+    const meetings = context.subjectId ? await SubjectMeetings.findOne(scope).session(session).lean() : null;
+    if (context.subjectId) check(meetings?.dates.includes(date), "Choose a scheduled lesson date", 409);
     const before = await AttendanceRegister.findOne({ ...scope, date })
       .session(session)
       .lean();
     requireVersion(req.body.version, before?.version ?? 0);
-    const reason = before
+    const scheduled = meetings?.weekly?.filter((slot) => slot.day === new Date(date+"T00:00:00Z").getUTCDay()) ?? [];
+    const savedPeriod = before?.periods?.find((p) => p.start === req.body.period);
+    const period = savedPeriod ?? scheduled.find((slot) => slot.start === req.body.period);
+    const legacy = before && !before.periods?.length;
+    check(legacy ? !req.body.period : (scheduled.length || before?.periods?.length || req.body.period) ? !!period : true, "Choose a scheduled lesson period", 409);
+    const correcting = period ? !!savedPeriod : !!before;
+    const reason = correcting
       ? text(req.body.reason, "Correction reason", 500)
       : undefined;
     const roster =
-      before?.entries ??
+      (period ? savedPeriod?.entries : before?.entries) ??
       (await teachingRoster(context, session)).filter(
         ({ joinedAt }) =>
           !joinedAt || schoolDate(context.timezone, joinedAt) <= date,
@@ -180,35 +194,42 @@ export const saveAttendance: RequestHandler = async (req, res) => {
         present: present.has(String(enrollmentId)),
       }),
     );
+    const periods = [...(before?.periods ?? []).filter((p) => p.start !== period?.start),
+      ...(period ? [{ start:period.start, end:period.end, entries }] : [])];
+    const daily = new Map(entries.map((entry) => [String(entry.enrollmentId), {...entry}]));
+    for (const saved of periods) for (const entry of saved.entries) {
+      const key = String(entry.enrollmentId);
+      if (!daily.has(key) || entry.present) daily.set(key,{...entry,admissionNumber:entry.admissionNumber});
+    }
     const after = await AttendanceRegister.findOneAndUpdate(
       { ...scope, date },
-      { $set: { entries, version: (before?.version ?? 0) + 1 } },
+      { $set: { periods, entries:[...daily.values()], version: (before?.version ?? 0) + 1 } },
       { upsert: true, returnDocument: "after", runValidators: true, session },
     ).lean();
     await teacherAudit(
       session,
       req.teacher!,
-      before ? "attendance corrected" : "attendance recorded",
+      correcting ? "attendance corrected" : "attendance recorded",
       "attendance register",
       after._id,
-      { reason, before, after },
+      { reason, period:period?.start, before, after },
     );
   });
   res.json({ status: "success" });
 };
 
 export const saveSubjectMeetings: RequestHandler = async (req, res) => {
-  fields(req.body, ["dates", "version"]);
-  const values: unknown = req.body.dates;
-  check(
-    Array.isArray(values) && values.length <= 366,
-    "Enter up to 366 subject meeting dates",
-  );
+  fields(req.body, ["dates", "weekly", "version"]);
+  const weekly: Slot[] | undefined = req.body.weekly;
+  check(weekly === undefined || (Array.isArray(weekly) && weekly.length <= 70 && req.body.dates === undefined), "Choose weekly lesson periods");
+  for (const slot of weekly ?? []) {
+    fields(slot, ["day","start","end"]);
+    check(Number.isInteger(slot.day) && slot.day >= 0 && slot.day <= 6 && validTime(slot.start) && validTime(slot.end) && slot.start < slot.end, "Enter a valid lesson day and time");
+  }
+  const values: unknown = req.body.dates ?? (weekly ? [] : undefined);
+  check(Array.isArray(values) && values.length <= 366, "Enter up to 366 subject meeting dates");
   const dates = values.map((value) => dateOnly(value, "Meeting date")).sort();
-  check(
-    new Set(dates).size === dates.length,
-    "Choose each meeting date only once",
-  );
+  check(new Set(dates).size === dates.length, "Choose each meeting date only once");
   await mongoose.connection.transaction(async (session) => {
     const context = await teachingContext(req, session);
     check(context.subjectId, "Choose a subject teaching assignment", 404);
@@ -220,6 +241,18 @@ export const saveSubjectMeetings: RequestHandler = async (req, res) => {
     );
     const before = await SubjectMeetings.findOne(scope).session(session).lean();
     requireVersion(req.body.version, before?.version ?? 0);
+    check(weekly || !before?.weekly?.length, "Edit the weekly timetable for this subject", 409);
+    if (weekly) {
+      check(weekly.every((slot) => !context.weekendDays.includes(slot.day)), "Choose a school day");
+      for (const day = new Date(context.term.start + "T00:00:00Z"); day.toISOString().slice(0,10) <= context.term.end; day.setUTCDate(day.getUTCDate()+1)) {
+        const date = day.toISOString().slice(0,10);
+        if (schoolDay(context,date) && weekly.some((slot) => slot.day === day.getUTCDay())) dates.push(date);
+      }
+      for (const register of await AttendanceRegister.find(scope).select("date").session(session).lean()) {
+        if (!dates.includes(register.date)) dates.push(register.date);
+      }
+      dates.sort();
+    }
     check(
       !(await AttendanceRegister.exists({
         ...scope,
@@ -230,9 +263,10 @@ export const saveSubjectMeetings: RequestHandler = async (req, res) => {
     );
     const after = await SubjectMeetings.findOneAndUpdate(
       scope,
-      { $set: { dates, version: (before?.version ?? 0) + 1 } },
+      { $set: { dates, ...(weekly ? {weekly} : {}), version: (before?.version ?? 0) + 1 } },
       { upsert: true, returnDocument: "after", session, runValidators: true },
     ).lean();
+    if (weekly) await validateTimetable(context.scope, session);
     await teacherAudit(
       session,
       req.teacher!,

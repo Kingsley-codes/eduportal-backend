@@ -6,7 +6,8 @@ import mongoose from "mongoose";
 import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import Admin from "../models/admin.model.js";
-import { ClassLevel, Enrollment } from "../models/academics.model.js";
+import { ClassLevel, Enrollment, TeacherAssignment } from "../models/academics.model.js";
+import Parent from "../models/parent.model.js";
 import type { PrincipalType } from "../helpers/jwtHelper.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { requireEmailConfiguration } from "../services/email.service.js";
+import { publishRealtime } from "../services/realtime.service.js";
 import { createAuthHandlers } from "./auth.controller.js";
 
 export const auth = createAuthHandlers("admin");
@@ -218,6 +220,7 @@ export function updateAccount(
         409,
       );
       const before = account.status;
+      const beforeDecision = {status:account.status,role:account.role,suspendedUntil:account.get("suspendedUntil")};
       const wasActiveSuperAdmin =
         category === "admin" &&
         before === "active" &&
@@ -366,6 +369,7 @@ export function updateAccount(
             targetType: category,
             details: {
               reason,
+              before: beforeDecision, after:{status:account.status,role:account.role,suspendedUntil:account.get("suspendedUntil")},
               fields: Object.keys(req.body).filter((key) => key !== "reason"),
             },
           },
@@ -374,6 +378,22 @@ export function updateAccount(
       );
       return { status: account.status, role: account.role, __v: account.__v, email: account.email, firstName: account.firstName, previousStatus: before };
     });
+    if (category === "student" && !["active", "suspended"].includes(updated.status) && updated.previousStatus !== updated.status) {
+      const studentId = new mongoose.Types.ObjectId(String(req.params.id));
+      const school = await School.findById("school").select("activeSessionId activeTermId").lean();
+      const enrollment = school?.activeSessionId
+        ? await Enrollment.findOne({ sessionId: school.activeSessionId, studentId }).select("armId").lean()
+        : null;
+      const [parents, assignments] = await Promise.all([
+        Parent.find({ status: "active", children: studentId }).select("_id").lean(),
+        enrollment?.armId && school?.activeSessionId && school.activeTermId
+          ? TeacherAssignment.find({ sessionId: school.activeSessionId, termId: school.activeTermId, armId: enrollment.armId, subjectId: null, current: true }).select("teacherId").lean()
+          : Promise.resolve([]),
+      ]);
+      const event = { type: "class-context-changed" };
+      for (const parent of parents) publishRealtime("parent", String(parent._id), event);
+      for (const assignment of assignments) publishRealtime("teacher", String(assignment.teacherId), event);
+    }
     if (category === "student" && updated.status === "rejected" && updated.previousStatus !== "rejected") {
       const school = await School.findById("school").select("name").lean();
       await EmailJob.create({

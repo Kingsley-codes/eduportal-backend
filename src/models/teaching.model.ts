@@ -63,6 +63,7 @@ const meetings = new Schema(
     ...scope,
     subjectId: { type: id, required: true },
     dates: [String],
+    weekly: [new Schema({ day: {type: Number, required: true}, start: {type: String, required: true}, end: {type: String, required: true} }, { _id: false })],
     version: { type: Number, required: true },
   },
   { timestamps: true },
@@ -85,6 +86,8 @@ const attendance = new Schema(
     ...scope,
     subjectId: { type: id, default: null },
     date: { type: String, required: true },
+    periods: [new Schema({start:{type:String,required:true},end:{type:String,required:true},
+      entries:{type:[attendanceEntry],required:true}}, {_id:false})],
     entries: { type: [attendanceEntry], required: true },
     version: { type: Number, required: true },
   },
@@ -92,3 +95,11 @@ const attendance = new Schema(
 );
 attendance.index({ ...scopeIndex, subjectId: 1, date: 1 }, { unique: true });
 export const AttendanceRegister = model("AttendanceRegister", attendance);
+
+export const TimetableStructure = model("TimetableStructure", new Schema({
+  _id: String, version: {type: Number, required: true},
+  days: [new Schema({
+    day: {type: Number, required: true}, opens: {type: String, required: true}, starts: {type: String, required: true}, closes: {type: String, required: true},
+    breaks: [new Schema({start: {type: String, required: true}, end: {type: String, required: true}}, {_id: false})],
+  }, {_id: false})],
+}));

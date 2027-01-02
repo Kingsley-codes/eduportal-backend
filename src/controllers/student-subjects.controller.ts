@@ -38,8 +38,8 @@ export async function studentOffering(
   })
     .session(session ?? null)
     .lean();
-  if (!enrollment?.armId) return null;
-  const scope = { sessionId, termId, armId: enrollment.armId };
+  if (!enrollment) return null;
+  const scope = { sessionId, termId, armId: enrollment.armId ?? enrollment.levelId };
   const offerings = await ClassOfferings.findOne({
     ...scope,
     departmentId: enrollment.departmentId ?? null,

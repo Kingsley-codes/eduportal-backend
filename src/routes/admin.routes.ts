@@ -20,6 +20,7 @@ import {
   inviteFamilyAccount,
   listFamilyAccounts,
   reviewChild,
+  overrideGuardianDecision,
   setAdminFamilyLink,
   setAdminStudentPlacement,
 } from "../controllers/admin-family.controller.js";
@@ -75,6 +76,7 @@ for (const category of ["student", "parent"] as const) {
 }
 router.patch("/students/:id/parents/:parentId", setAdminFamilyLink);
 router.patch("/students/:id/placement", setAdminStudentPlacement);
+router.patch("/parents/:id/children/:studentId/override", requireRole(["superadmin"]), overrideGuardianDecision);
 router.patch("/parents/:id/children/:studentId", reviewChild);
 
 // Lets a signed-in administrator queue a password reset email for an active account.

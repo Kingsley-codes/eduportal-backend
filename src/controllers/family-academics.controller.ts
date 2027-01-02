@@ -113,24 +113,11 @@ export function childResults(parent = false): RequestHandler {
       return fee && netPaidForAssessment(fee.totalKobo, ledger.filter((entry) => entry.assessmentId.equals(fee._id))) >= fee.totalKobo;
     });
     const ranked = await Promise.all(accessible.map(async (report) => {
-      const cohort = await TermReport.find({
-        status: "published",
-        sessionId: report.sessionId,
-        termId: report.termId,
-        armId: report.armId,
-        "snapshot.average": { $type: "number" },
-      }).select("snapshot.subjects").lean();
-      const totalScore = (snapshot: unknown) => {
-        const subjects = (snapshot as { subjects?: { total?: unknown }[] } | undefined)?.subjects;
-        return Array.isArray(subjects)
-          ? subjects.reduce((sum, subject) => sum + (typeof subject.total === "number" ? subject.total : 0), 0)
-          : 0;
-      };
-      const total = totalScore(report.snapshot);
-      const position = 1 + cohort.filter((candidate) => totalScore(candidate.snapshot) > total).length;
-      const snapshot = report.snapshot && typeof report.snapshot === "object"
-        ? report.snapshot as Record<string, unknown>
-        : {};
+      const snapshot = report.snapshot as {position?: number; average?: number} | undefined;
+      if (snapshot?.position || typeof snapshot?.average !== "number") return report;
+      const ahead = await TermReport.countDocuments({status:"published", sessionId:report.sessionId,
+        termId:report.termId, armId:report.armId, "snapshot.average":{$gt:snapshot.average}});
+      const position = 1 + ahead;
       return { ...report, snapshot: { ...snapshot, position } };
     }));
     res.json({ status: "success", data: ranked });

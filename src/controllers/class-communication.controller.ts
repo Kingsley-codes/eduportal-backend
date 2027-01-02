@@ -457,6 +457,10 @@ export function classConversation(
       const event = { type: "class-message", thread: `${saved.scope.studentId}:${saved.scope.parentId}`, message: saved.message };
       publishRealtime("parent", String(saved.scope.parentId), event);
       if (saved.teacherId) publishRealtime("teacher", String(saved.teacherId), event);
+      const push = side === "teacher"
+        ? sendClassPush("parent",[String(saved.scope.parentId)],"/parent/communication")
+        : sendClassPush("teacher",saved.teacherId ? [String(saved.teacherId)] : [],"/teacher/class/communication");
+      void push.catch(() => console.warn("School message push delivery unavailable"));
       res.status(201).json({ status: "success" });
       return;
     }
@@ -561,9 +565,9 @@ export const createClassNotice: RequestHandler = async (req, res) => {
   res.status(201).json({ status: "success" });
 };
 
-export function savePushSubscription(side: "student" | "parent", remove = false): RequestHandler {
+export function savePushSubscription(side: "student" | "parent" | "teacher", remove = false): RequestHandler {
   return async (req, res) => {
-    const accountId = side === "student" ? req.student! : req.parent!;
+    const accountId = req[side]!;
     if (remove) {
       fields(req.body, ["endpoint"]);
       const endpoint = text(req.body.endpoint, "Push endpoint", 2000);
@@ -578,7 +582,7 @@ export function savePushSubscription(side: "student" | "parent", remove = false)
     await PushSubscription.findOneAndUpdate(
       { endpoint },
       { $set: { principal: side, accountId, endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: "after" },
     );
     res.status(204).end();
   };

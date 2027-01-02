@@ -107,6 +107,13 @@ export async function reportSources(
     ).length;
     return { subjectId: id, present, absent: days.length - present };
   });
+  const average = subjects.reduce((sum, item) => sum + item.total, 0) / subjects.length;
+  const position = 1 + roster.filter((peer) => {
+    const totals = peer.subjectIds.map((id) => books.find((book) => book.subjectId.equals(id))
+      ?.students.find((row) => row.enrollmentId.equals(peer.enrollmentId))?.total);
+    return totals.length > 0 && totals.every((total) => typeof total === "number") &&
+      totals.reduce<number>((sum, total) => sum + (total ?? 0), 0) / totals.length > average;
+  }).length;
   return {
     name: student.name,
     admissionNumber: student.admissionNumber,
@@ -115,8 +122,8 @@ export async function reportSources(
     subjects,
     attendance,
     promotion: enrollment.promotion?.decision ?? null,
-    average:
-      subjects.reduce((sum, { total }) => sum + total, 0) / subjects.length,
+    average,
+    position,
   };
 }
 
@@ -217,11 +224,28 @@ export const reviewTermReport: RequestHandler = async (req, res) => {
   );
   const reviewNote =
     decision === "return" ? text(req.body.reason, "Return reason", 1000) : "";
+  await mongoose.connection.transaction((session) => reviewOne(session, req.admin!, id, req.body.version, decision, reviewNote));
+  res.json({ status: "success" });
+};
+
+export const approveReports: RequestHandler = async (req, res) => {
+  fields(req.body, ["reports"]);
+  const rows: unknown = req.body.reports;
+  check(Array.isArray(rows) && rows.length > 0 && rows.length <= 200, "Select 1 to 200 submitted reports");
   await mongoose.connection.transaction(async (session) => {
+    for (const row of rows) {
+      check(row && typeof row === "object", "Invalid report selection");
+      await reviewOne(session, req.admin!, recordId(row.id), row.version, "approve", "");
+    }
+  });
+  res.json({ status: "success", data: { updated: rows.length } });
+};
+
+async function reviewOne(session: ClientSession, actor: Types.ObjectId, id: Types.ObjectId, version: unknown, decision: "approve" | "publish" | "return", reviewNote: string) {
     const school = await writeAcademicContext(session);
     const before = await TermReport.findById(id).session(session).lean();
     check(before, "Report unavailable", 404);
-    requireVersion(req.body.version, before.version);
+    requireVersion(version, before.version);
     check(
       school.activeSessionId?.equals(before.sessionId) &&
         school.activeTermId?.equals(before.termId),
@@ -256,7 +280,7 @@ export const reviewTermReport: RequestHandler = async (req, res) => {
         session,
       );
       check(
-        hashToken(JSON.stringify(current)) === before.sourceHash,
+        hashToken(JSON.stringify(before.snapshot && "position" in before.snapshot ? current : Object.fromEntries(Object.entries(current).filter(([key]) => key !== "position")))) === before.sourceHash,
         "The source records changed. Return this report for resubmission.",
         409,
       );
@@ -274,16 +298,13 @@ export const reviewTermReport: RequestHandler = async (req, res) => {
     );
     await audit(
       session,
-      req.admin!,
+      actor,
       `term report ${status}`,
       "term report",
       id,
       { before: before.status, after: status, reviewNote },
     );
-  });
-  res.json({ status: "success" });
-};
-
+}
 export const readPromotionOptions: RequestHandler = async (req, res) => {
   const context = await teachingContext(req, undefined, true);
   const roster = await classRoster(context);

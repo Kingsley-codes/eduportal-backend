@@ -1,6 +1,7 @@
+import { EmailJob } from "../models/platform.model.js";
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
-import { check, fields, text } from "../helpers/platform.js";
+import { check, encrypt, fields, text } from "../helpers/platform.js";
 import { SupportTicket } from "../models/support-ticket.model.js";
 import Parent from "../models/parent.model.js";
 import Admin from "../models/admin.model.js";
@@ -44,6 +45,12 @@ function checkTicketSize(messages: Array<{ _id?: unknown; imageData?: string | n
   check(currentBytes + Buffer.byteLength(nextImage ?? "") <= 8 * 1024 * 1024, "This ticket has reached its image storage limit", 413);
 }
 
+async function notifySupportDepartment(ticket: {ticketId:string; assignedDepartment: typeof supportDepartments[number]}, session: mongoose.ClientSession) {
+  const admins = await Admin.find({status:"active",role:ticket.assignedDepartment}).select("email").session(session).lean();
+  if (admins.length) await EmailJob.insertMany(admins.map((admin) => ({accountId:admin._id, category:"admin", to:admin.email,
+    subject:"Support ticket assigned to your department", encryptedBody:encrypt("Please review ticket "+ticket.ticketId+" in the school support queue.")})), {session,ordered:true});
+}
+
 export const listParentTickets: RequestHandler = async (req, res) => {
   const items = await SupportTicket.find({ parentId: req.parent! }).sort({ updatedAt: -1 }).limit(100).lean();
   res.setHeader("Cache-Control", "private, no-store");
@@ -57,11 +64,16 @@ export const createParentTicket: RequestHandler = async (req, res) => {
   const content = chatContent(req.body);
   const parent = await Parent.findById(req.parent).select("firstName lastName").lean();
   check(parent, "Parent account unavailable", 404);
-  const ticket = await SupportTicket.create({
+  const ticket = await mongoose.connection.transaction(async (session) => {
+    const ticket = new SupportTicket({
     parentId: req.parent!, parentName: `${parent.firstName} ${parent.lastName}`.trim(), subject,
     category: req.body.category,
     assignedDepartment: departmentForCategory[req.body.category as keyof typeof departmentForCategory],
     messages: [{ senderType: "parent", senderId: req.parent!, senderName: `${parent.firstName} ${parent.lastName}`.trim(), ...content }],
+  });
+    await ticket.save({session});
+    await notifySupportDepartment(ticket, session);
+    return ticket;
   });
   publishRealtime("admin", "support", { type: "support-ticket", ticketId: ticket.ticketId });
   res.status(201).json({ status: "success", data: ticket });
@@ -133,6 +145,7 @@ export const assignSupportTicket: RequestHandler = async (req, res) => {
   ticket.assignedAt = new Date();
   await mongoose.connection.transaction(async (session) => {
     await ticket.save({ session });
+    if (before !== ticket.assignedDepartment) await notifySupportDepartment(ticket, session);
     await AuditLog.create([{
       admin: req.admin!, action: "support ticket assigned", targetType: "support ticket", targetId: ticket._id,
       details: { before, after: ticket.assignedDepartment, category: ticket.category, reason: "Department assignment" },

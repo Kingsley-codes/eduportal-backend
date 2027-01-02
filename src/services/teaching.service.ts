@@ -86,7 +86,7 @@ export async function classRoster(
 ) {
   const enrollments = await Enrollment.find({
     sessionId: context.scope.sessionId,
-    armId: context.scope.armId,
+    $or: [{armId: context.scope.armId}, {armId: null, levelId: context.scope.armId}],
     termId: { $in: context.termIds },
   })
     .session(transaction ?? null)

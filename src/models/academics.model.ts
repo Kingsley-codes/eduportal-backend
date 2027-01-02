@@ -147,6 +147,11 @@ const enrollment = new Schema(
     termId: { type: objectId, required: true },
     className: { type: String, required: true },
     departmentName: { type: String, default: "" },
+    placementSince: Date,
+    placementHistory: [new Schema({
+      ...placement, className: String, departmentName: String, effectiveFrom: Date, effectiveTo: Date,
+      reason: String, actorId: objectId,
+    }, { _id: false })],
     promotion,
   },
   { timestamps: true },

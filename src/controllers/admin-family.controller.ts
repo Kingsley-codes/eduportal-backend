@@ -6,13 +6,14 @@ import Student from "../models/student.model.js";
 import AuditLog from "../models/audit.log.model.js";
 import { ClassArm, ClassLevel, Enrollment } from "../models/academics.model.js";
 import {
+  requireVersion,
   placementInput,
   validatePlacement,
   writeAcademicContext,
 } from "../services/academics.service.js";
 import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import { accountIdFields, exposeAccountId } from "../helpers/accountId.js";
-import { check, encrypt, fields, text } from "../helpers/platform.js";
+import { check, fields, text } from "../helpers/platform.js";
 import { modelFor, queueAccountLink } from "../services/accounts.service.js";
 import { configurePrivateMedia } from "../services/media.service.js";
 import { studentContacts } from "../services/student-contacts.service.js";
@@ -23,6 +24,7 @@ import {
   familyPhone,
   recordId,
   reserveGuardianSlot,
+  notifyParentLink,
   studentSummary,
 } from "../services/family.service.js";
 
@@ -302,6 +304,7 @@ export function inviteFamilyAccount(category: Category): RequestHandler {
           { session },
         );
         if (children.length) {
+          for (const child of children) await notifyParentLink(account._id, child, "linked", session);
           await AuditLog.create(
             [
               {
@@ -334,7 +337,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const extras =
       category === "student"
         ? "class department levelId armId dateOfBirth gender previousSchool address contact secondContact studentID profilePhoto +password"
-        : "children pendingChildren profilePhoto";
+        : "children pendingChildren childRequests profilePhoto";
     const account = await modelFor(category)
       .findById(id)
       .select(`${accountSummary} ${accountIdFields[category]} phone ${extras}`)
@@ -343,6 +346,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     const {
       children,
       pendingChildren,
+      childRequests,
       studentID,
       password,
       profilePhoto,
@@ -350,6 +354,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
     } = account as typeof account & {
       children?: mongoose.Types.ObjectId[];
       pendingChildren?: mongoose.Types.ObjectId[];
+      childRequests?: {studentId: mongoose.Types.ObjectId; status:string}[];
     };
     const [history, delivery, students, parents] = await Promise.all([
       StatusHistory.find({ accountId: id, category })
@@ -362,7 +367,7 @@ export function familyAccountDetail(category: Category): RequestHandler {
         .lean(),
       category === "parent"
         ? Student.find({
-            _id: { $in: [...(children ?? []), ...(pendingChildren ?? [])] },
+            _id: { $in: [...(children ?? []), ...(pendingChildren ?? []), ...(childRequests ?? []).map((r) => r.studentId)] },
           })
             .select(`${studentSummary} email dateOfBirth`)
             .lean()
@@ -406,6 +411,8 @@ export function familyAccountDetail(category: Category): RequestHandler {
           ...student,
           StudentID: student.StudentID ?? student.studentID,
           pending: pendingIds.has(String(student._id)),
+          linked: children?.some((id) => id.equals(student._id)) ?? false,
+          decision: [...(childRequests ?? [])].reverse().find((r) => r.studentId.equals(student._id))?.status,
         })),
         parents,
       },
@@ -432,6 +439,7 @@ export const reviewChild: RequestHandler = async (req, res) => {
       "This link request has already been reviewed",
       409,
     );
+    await notifyParentLink(id, studentId, decision === "approve" ? "approved" : "rejected", session);
     if (decision === "approve") {
       check(
         parent.status === "active",
@@ -440,21 +448,15 @@ export const reviewChild: RequestHandler = async (req, res) => {
       );
       await reserveGuardianSlot(studentId, session);
     }
-    await Parent.updateOne(
-      { _id: parent._id },
-      {
-        $pull: { pendingChildren: studentId },
-        $set: {
-          "childRequests.$[request].status": decision === "approve" ? "approved" : "rejected",
-          "childRequests.$[request].reviewedAt": new Date(),
-        },
-        ...(decision === "approve"
-          ? { $addToSet: { children: studentId } }
-          : {}),
-        $inc: { __v: 1 },
-      },
-      { session, arrayFilters: [{ "request.studentId": studentId, "request.status": "pending" }] },
-    );
+    parent.pendingChildren = parent.pendingChildren.filter((child) => !child.equals(studentId));
+    if (decision === "approve" && !parent.children.some((child) => child.equals(studentId))) parent.children.push(studentId);
+    const status = decision === "approve" ? "approved" : "rejected";
+    const request = parent.childRequests.find((r) => r.studentId.equals(studentId) && r.status === "pending");
+    const reviewedAt = new Date();
+    if (request) { request.status = status; request.reviewedAt = reviewedAt; }
+    else parent.childRequests.push({ studentId, status, requestedAt: reviewedAt, reviewedAt });
+    parent.increment();
+    await parent.save({session});
     await AuditLog.create(
       [
         {
@@ -465,30 +467,46 @@ export const reviewChild: RequestHandler = async (req, res) => {
               : "child link rejected",
           targetId: parent._id,
           targetType: "parent",
-          details: { studentId },
+          details: { studentId, before:{status:"pending"}, after:{status:decision === "approve" ? "approved" : "rejected"} },
         },
       ],
       { session },
     );
   });
-  if (decision === "reject") {
-    const [parent, student, school] = await Promise.all([
-      Parent.findById(id).select("firstName email").lean(),
-      Student.findById(studentId).select("firstName lastName StudentID studentID").lean(),
-      School.findById("school").select("name").lean(),
-    ]);
-    check(parent && student, "Link request details are unavailable", 404);
-    await EmailJob.create({
-      accountId: parent._id,
-      category: "parent",
-      to: parent.email,
-      subject: "Update on your student link request",
-      encryptedBody: encrypt(
-        `Hello ${parent.firstName},\n\n${school?.name ?? "Your school"} reviewed your request to link ${student.firstName} ${student.lastName} (${student.StudentID ?? student.studentID ?? "student ID unavailable"}) and could not approve it. Please contact the school office if you need help.`,
-      ),
-    });
-  }
   res.json({ status: "success" });
+};
+
+export const overrideGuardianDecision: RequestHandler = async (req, res) => {
+  fields(req.body, ["decision", "reason", "version"]);
+  const parentId = recordId(req.params.id);
+  const studentId = recordId(req.params.studentId);
+  const reason = text(req.body.reason, "Override reason", 500);
+  const decision: unknown = req.body.decision;
+  check(decision === "approved" || decision === "rejected", "Choose an approval or rejection");
+  await mongoose.connection.transaction(async (session) => {
+    const parent = await Parent.findById(parentId).session(session);
+    check(parent, "Parent unavailable", 404);
+    requireVersion(req.body.version,parent.__v);
+    const request = [...parent.childRequests].reverse().find((r) => r.studentId.equals(studentId));
+    check(request && request.status !== "pending" && request.status !== decision, "Choose a reviewed request with a different decision",409);
+    const linked = parent.children.some((id) => id.equals(studentId));
+    const before = { status: request.status, linked, reviewedAt: request.reviewedAt };
+    if (decision === "approved") {
+      check(parent.status === "active", "The parent must be active",409);
+      if (!linked) {
+        await reserveGuardianSlot(studentId,session);
+        parent.children.push(studentId);
+      }
+    } else parent.children = parent.children.filter((id) => !id.equals(studentId));
+    request.status = decision;
+    request.reviewedAt = new Date();
+    parent.increment();
+    await parent.save({session});
+    await notifyParentLink(parentId,studentId,decision,session);
+    await AuditLog.create([{ admin:req.admin!, targetType:"parent", targetId:parentId, action:"guardian decision overridden",
+      details:{studentId,reason,before,after:{status:decision,linked:decision === "approved",reviewedAt:request.reviewedAt}} }],{session});
+  });
+  res.json({status:"success"});
 };
 
 export const setAdminFamilyLink: RequestHandler = async (req, res) => {
@@ -507,13 +525,20 @@ export const setAdminFamilyLink: RequestHandler = async (req, res) => {
       if (!parent.children.some((id) => id.equals(studentId))) {
         await reserveGuardianSlot(studentId, session, true);
         parent.children.push(studentId);
+        await notifyParentLink(parentId, studentId, "linked", session);
+      }
+      for (const request of parent.childRequests) {
+        if (request.studentId.equals(studentId) && request.status === "pending") {
+          request.status = "approved";
+          request.reviewedAt = new Date();
+        }
       }
       parent.pendingChildren = parent.pendingChildren.filter((id) => !id.equals(studentId));
     } else {
       parent.children = parent.children.filter((id) => !id.equals(studentId));
       parent.pendingChildren = parent.pendingChildren.filter((id) => !id.equals(studentId));
     }
-    parent.__v += 1;
+    parent.increment();
     student.__v += 1;
     await Promise.all([parent.save({ session }), student.save({ session })]);
     await AuditLog.create([{
@@ -529,14 +554,26 @@ export const setAdminFamilyLink: RequestHandler = async (req, res) => {
 
 export const setAdminStudentPlacement: RequestHandler = async (req, res) => {
   fields(req.body, ["operation", "levelId", "armId", "departmentId", "reason"]);
-  check(["transfer", "promote", "demote"].includes(req.body.operation), "Choose transfer, promote, or demote");
+  check(["transfer", "promote", "demote", "correct"].includes(req.body.operation), "Choose transfer, promote, or demote");
   const placement = placementInput(req.body);
   const reason = text(req.body.reason, "Reason", 500);
   const studentId = recordId(req.params.id);
   await mongoose.connection.transaction(async (session) => {
+    const student = await Student.findById(studentId).session(session);
+    if (req.body.operation === "correct") {
+      check(student?.status === "pending", "Only pending applications can be corrected", 409);
+      const target = await validatePlacement(placement, session);
+      const before = { class: student.class, department: student.department, levelId: student.levelId, armId: student.armId };
+      const after = { class: target.className, department: target.departmentName, levelId: target.levelId, armId: target.armId };
+      student.set(after);
+      student.__v += 1;
+      await student.save({ session });
+      await AuditLog.create([{ admin: req.admin!, targetType: "student", targetId: studentId, action: "application placement corrected", details: { reason, before, after } }], { session });
+      return;
+    }
     const school = await School.findById("school").session(session).lean();
     check(school?.activeSessionId, "Activate an academic session first", 409);
-    const student = await Student.findById(studentId).session(session);
+
     check(student && ["active", "suspended"].includes(student.status), "Only enrolled students can change class placement", 409);
     const enrollment = await Enrollment.findOne({ studentId, sessionId: school.activeSessionId }).session(session);
     check(enrollment, "Student has no enrollment in the active session", 404);
@@ -548,9 +585,14 @@ export const setAdminStudentPlacement: RequestHandler = async (req, res) => {
     if (req.body.operation === "transfer")
       check(currentLevel._id.equals(targetLevel._id) && String(enrollment.armId ?? "") !== String(target.armId ?? ""), "Transfer to a different arm in the same class level", 409);
     else {
-      const expectedRank = currentLevel.rank + (req.body.operation === "promote" ? 1 : -1);
-      check(targetLevel.rank === expectedRank, "Promotion and demotion must move to the immediately adjacent class level", 409);
+      const upwards = req.body.operation === "promote";
+      const adjacent = await ClassLevel.findOne({active:true, rank:upwards ? {$gt:currentLevel.rank} : {$lt:currentLevel.rank}}).sort({rank:upwards ? 1 : -1}).session(session).lean();
+      check(adjacent?._id.equals(targetLevel._id), "Promotion and demotion must move to the immediately adjacent class level", 409);
     }
+    const effectiveTo = new Date();
+    enrollment.placementHistory.push({ ...previous, departmentName: enrollment.departmentName,
+      effectiveFrom: enrollment.placementSince ?? enrollment.createdAt, effectiveTo, reason, actorId: req.admin });
+    enrollment.placementSince = effectiveTo;
     enrollment.levelId = target.levelId;
     enrollment.armId = target.armId;
     enrollment.departmentId = target.departmentId;
@@ -561,7 +603,7 @@ export const setAdminStudentPlacement: RequestHandler = async (req, res) => {
     student.set({ levelId: target.levelId, armId: target.armId, department: target.departmentName, class: target.className });
     student.__v += 1;
     await student.save({ session });
-    await AuditLog.create([{ admin: req.admin!, action: `student ${req.body.operation} placement`, targetType: "student", targetId: studentId, details: { reason, from: previous, to: target } }], { session });
+    await AuditLog.create([{ admin: req.admin!, action: `student ${req.body.operation} placement`, targetType: "student", targetId: studentId, details: { reason, from: previous, to: target, before:previous, after:target } }], { session });
   });
   res.json({ status: "success" });
 };
