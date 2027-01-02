@@ -1,3 +1,4 @@
+import { modelFor } from "../services/accounts.service.js";
 import type { RequestHandler } from "express";
 import { v2 as cloudinary } from "cloudinary";
 import mongoose, { type ClientSession, type Types } from "mongoose";
@@ -21,7 +22,7 @@ import {
   resolveTerm,
   writeAcademicContext,
 } from "../services/academics.service.js";
-import { recordId } from "../services/family.service.js";
+import { escapeRegex, recordId } from "../services/family.service.js";
 import { publishRealtime } from "../services/realtime.service.js";
 import { PushSubscription } from "../models/push-subscription.model.js";
 import { sendClassPush } from "../services/push.service.js";
@@ -565,6 +566,25 @@ export const createClassNotice: RequestHandler = async (req, res) => {
   res.status(201).json({ status: "success" });
 };
 
+export function notificationPreferences(side: "student" | "parent" | "teacher"): RequestHandler {
+  return async (req, res) => {
+    const model = modelFor(side);
+    const id = req[side]!;
+    if (req.method === "PATCH") {
+      fields(req.body, ["email", "push"]);
+      const changes: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(req.body)) {
+        check(typeof value === "boolean", "Choose an enabled or disabled channel");
+        changes["notificationPreferences." + key] = value;
+      }
+      await model.updateOne({ _id: id }, { $set: changes });
+    }
+    const account = await model.findById(id).select("notificationPreferences");
+    check(account, "Account unavailable", 404);
+    res.json({ status: "success", data: { email: account.get("notificationPreferences.email") ?? true, push: account.get("notificationPreferences.push") ?? true } });
+  };
+}
+
 export function savePushSubscription(side: "student" | "parent" | "teacher", remove = false): RequestHandler {
   return async (req, res) => {
     const accountId = req[side]!;
@@ -637,7 +657,14 @@ export function readClassNotices(
       return;
     }
     const school = await School.findById("school").lean();
-    const directNotices = await AccountNotification.find({ accountId: side === "student" ? req.student! : req.parent!, category: side, deletedAt: null }).sort({ createdAt: -1 }).limit(100).lean();
+    const actorId = req[side]!;
+    const read = req.query.read;
+    check(read === undefined || read === "read" || read === "unread", "Invalid notice read filter");
+    const search = req.query.q ? new RegExp(escapeRegex(text(req.query.q, "Notice search", 100)), "i") : null;
+    const directSearch = search && !search.test("School") ? { $or: [{ title: search }, { body: search }] } : {};
+    const directNotices = await AccountNotification.find({ accountId: actorId, category: side, deletedAt: null,
+      ...directSearch, ...(read && { readAt: read === "read" ? { $ne: null } : null }),
+    }).sort({ createdAt: -1 }).limit(100).lean();
     if (!school?.activeSessionId || !school.activeTermId) {
       res.json({ status: "success", data: directNotices.map((notice) => ({ ...notice, className: "School", audience: "Direct", isRead: Boolean(notice.readAt) })) });
       return;
@@ -650,7 +677,10 @@ export function readClassNotices(
       sessionId: school.activeSessionId,
       studentId: { $in: studentIds },
     }).lean();
+    const readField = side === "parent" ? "readByParentIds" : "readByStudentIds";
     const notices = await ClassNotice.find({
+      ...(read && { [readField]: read === "read" ? actorId : { $ne: actorId } }),
+      ...(search && { $or: [{ title: search }, { body: search }, { className: search }] }),
       sessionId: school.activeSessionId,
       termId: school.activeTermId,
       studentIds: { $in: studentIds },

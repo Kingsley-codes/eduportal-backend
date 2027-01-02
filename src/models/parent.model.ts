@@ -6,6 +6,10 @@ import { accountIdField, newAccountId } from "../helpers/accountId.js";
 const parentSchema = new Schema(
   {
     parentID: accountIdField("parent"),
+    notificationPreferences: {
+      email: { type: Boolean, default: true },
+      push: { type: Boolean, default: true },
+    },
     firstName: {
       type: String,
       required: true,

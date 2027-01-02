@@ -275,12 +275,7 @@ export const saveFee: RequestHandler = async (req, res) => {
     check(!id || before, "Fee structure not found", 404);
     if (before) {
       requireVersion(req.body.version, before.version);
-      // Development: allow an approved fee structure to be edited in place.
-      // check(
-      //   before.status === "draft" || before.status === "rejected",
-      //   "Only draft or rejected fees can be edited",
-      //   409,
-      // );
+      check(before.status === "draft" || before.status === "rejected", "Create a revision to edit approved fees", 409);
       check(
         String(before.replaces ?? "") === String(replaces ?? ""),
         "A revision's source cannot be changed",
@@ -288,19 +283,14 @@ export const saveFee: RequestHandler = async (req, res) => {
       if (String(before.termId) !== String(firstScope.termId))
         await editableFeeTerm(feeScope(before), session);
     }
-      await editableFeeTerm(firstScope, session);
+    const activeTerm = await editableFeeTerm(firstScope, session);
     const saved = [];
     for (const scope of scopes) {
       const label = await scopeLabel(scope, session);
-      // Development: allow changes to approved fees in the active term.
-      // if (activeTerm) {
-      //   check(
-      //     !replaces,
-      //     "Approved fees in the active term cannot be revised",
-      //     409,
-      //   );
-      //   await requireUncoveredScope(scope, session);
-      // }
+      if (activeTerm) {
+        check(!replaces, "Approved fees in the active term cannot be revised", 409);
+        await requireUncoveredScope(scope, session);
+      }
       if (replaces) {
         const original = await FeeStructure.findOne({
           _id: replaces,
@@ -318,7 +308,7 @@ export const saveFee: RequestHandler = async (req, res) => {
         ...scope,
         ...lines,
         scopeLabel: label,
-        status: before?.status === "approved" ? "approved" : "draft",
+        status: "draft",
         ...(replaces ? { replaces } : {}),
       };
       const after = before

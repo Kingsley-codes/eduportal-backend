@@ -21,7 +21,10 @@ export async function updateOwnProfile(
       "An active account is required",
       403,
     );
+    const fields = Object.keys(update).filter((key) => account.get(key) !== update[key]);
+    const before = Object.fromEntries(fields.map((key) => [key, account.get(key) ?? null]));
     Object.assign(account, update);
+    const after = Object.fromEntries(fields.map((key) => [key, account.get(key) ?? null]));
     await account.save({ session });
     await AuditLog.create(
       [
@@ -30,7 +33,7 @@ export async function updateOwnProfile(
           action: "own profile updated",
           targetId: account._id,
           targetType: category,
-          details: { fields: Object.keys(update) },
+          details: { fields, before, after },
         },
       ],
       { session },

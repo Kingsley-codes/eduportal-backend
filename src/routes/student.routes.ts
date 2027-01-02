@@ -1,3 +1,4 @@
+import { notificationPreferences } from "../controllers/class-communication.controller.js";
 import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { changeClassNotice, readClassNotices, savePushSubscription } from "../controllers/class-communication.controller.js";
@@ -87,6 +88,8 @@ router.post(
 router.get("/notices", studentReadOnlyAuthenticate, readClassNotices("student"));
 router.post("/notices/:id/read", studentReadOnlyAuthenticate, changeClassNotice("student"));
 router.delete("/notices/:id", studentReadOnlyAuthenticate, changeClassNotice("student", true));
+router.get("/notification-preferences", studentAuthenticate, notificationPreferences("student"));
+router.patch("/notification-preferences", studentAuthenticate, notificationPreferences("student"));
 router.post("/push-subscription", studentAuthenticate, savePushSubscription("student"));
 router.delete("/push-subscription", studentAuthenticate, savePushSubscription("student", true));
 

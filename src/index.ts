@@ -18,7 +18,7 @@ import {
   Subject,
   TeacherAssignment,
 } from "./models/academics.model.js";
-import { FeeAssessment, FeeStructure } from "./models/fees.model.js";
+import { ensureLedgerIndexes, FeeAssessment, FeeStructure } from "./models/fees.model.js";
 import { CourseworkScore, CourseworkSubmission, GradingScale, Scorebook, TermReport } from "./models/coursework.model.js";
 import { ClassMessage, ClassNotice, TeacherNote } from "./models/class-communication.model.js";
 import {
@@ -72,6 +72,7 @@ try {
       TeacherNote,
     ].map((model) => model.init()),
   );
+  await ensureLedgerIndexes();
   await migrateStudents();
   await backfillTransactions();
   await backfillAuditReferences();

@@ -1,3 +1,4 @@
+import { notificationPreferences } from "../controllers/class-communication.controller.js";
 import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { parentActiveAuthenticate, parentAuthenticate } from "../middleware/authenticationMiddleware.js";
@@ -64,6 +65,8 @@ router.post("/support-tickets/:id/resolve", parentAuthenticate, resolveParentTic
 router.post("/support-tickets/:id/messages", parentAuthenticate, parentTicketMessage);
 router.patch("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent"));
 router.delete("/support-tickets/:id/messages/:messageId", parentAuthenticate, changeTicketMessage("parent", true));
+router.get("/notification-preferences", parentAuthenticate, notificationPreferences("parent"));
+router.patch("/notification-preferences", parentAuthenticate, notificationPreferences("parent"));
 router.post("/push-subscription", parentAuthenticate, savePushSubscription("parent"));
 router.delete("/push-subscription", parentAuthenticate, savePushSubscription("parent", true));
 router.post(

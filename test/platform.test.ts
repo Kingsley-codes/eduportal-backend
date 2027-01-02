@@ -1,3 +1,5 @@
+import { AccountNotification } from "../src/models/account-notification.model.js";
+import { AttendanceRegister } from "../src/models/teaching.model.js";
 import { MediaCleanup } from "../src/models/platform.model.js";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, mock, test } from "node:test";
@@ -68,7 +70,7 @@ before(
 beforeEach(async () => {
   loginLimiter.resetKey("127.0.0.1");
   await Promise.all(
-    Object.values(mongoose.models).map((model) => model.deleteMany({})),
+    Object.values(mongoose.models).map((model) => model.collection.deleteMany({})),
   );
   await School.create({
     _id: "school",
@@ -1185,4 +1187,69 @@ test("family decisions, targeted alerts and effective-dated placements",async ()
   await check(staffPath,200,"PATCH",{firstName:"New",lastName:"Name",phone:"+2348012345678",version:teacher.__v});
   const edited=await Teacher.findById(teacher._id).orFail();
   assert.deepEqual([edited.firstName,edited.lastName,edited.phone],["New","Name","+2348012345678"]);
+});
+
+test("approval enrolls once, audits field values and exposes calendar attendance to the family", async () => {
+  const level = await ClassLevel.create({ name: "Primary", key: "primary", rank: 1 });
+  const student = await Student.create({ firstName: "Old", lastName: "Name", email: "applicant@example.test",
+    password: await bcrypt.hash(pass, 4), levelId: level._id, status: "pending" });
+  const path = "/api/admin/students/" + student.id;
+  const rejected = await request(path, "PATCH", { status: "rejected", version: 0, reason: "Update contact details" });
+  assert.equal(rejected.status, 200, await rejected.text());
+  assert.equal(await Enrollment.countDocuments({ studentId: student._id }), 0);
+  const application = await request("/api/student/register", "POST", {
+    firstName: "Old", lastName: "Name", email: student.email, password: pass, levelId: level._id,
+    address: "Family residence", gender: "female",
+    contact: { name: "Test Parent", relationship: "mother", phone: "+2348012345678", address: "Family residence" },
+  }, "");
+  assert.equal(application.status, 201, await application.text());
+  const pending = await Student.findById(student._id).orFail();
+  assert.equal(pending.status, "pending");
+  const approval = { firstName: "New", status: "active", version: pending.__v, reason: "Verified" };
+  assert.equal((await request(path, "PATCH", approval)).status, 409);
+  assert.equal((await Student.findById(student._id))?.status, "pending");
+  const term = { name: "Autumn", start: "2025-09-01", end: "2025-09-07", calendar: [
+    { kind: "holiday", name: "Closure", start: "2025-09-03", end: "2025-09-03" },
+  ] };
+  const session = await AcademicSession.create({ key: "year", name: "Year", start: term.start, end: term.end, terms: [term] });
+  const termId = session.terms[0]!._id;
+  await School.updateOne({ _id: "school" }, { activeSessionId: session._id, activeTermId: termId, timezone: "UTC", weekendDays: [0, 6] });
+  const approved = await request(path, "PATCH", approval);
+  assert.equal(approved.status, 200, await approved.text());
+  assert.equal((await request(path, "PATCH", approval)).status, 409);
+  const enrollment = await Enrollment.findOne({ studentId: student._id }).orFail();
+  assert.ok(await FeeAssessment.exists({ enrollmentId: enrollment._id, termId }));
+  const audit = await AuditLog.findOne({ targetId: student._id, action: "account status updated", "details.after.status": "active" }).orFail();
+  assert.equal(audit.details.before.firstName, "Old");
+  assert.equal(audit.details.after.firstName, "New");
+  await Enrollment.collection.updateOne({ _id: enrollment._id }, { $set: { createdAt: new Date("2025-09-02T08:00:00Z") } });
+  const register = { armId: new mongoose.Types.ObjectId(), termId, sessionId: session._id,
+    date: "2025-09-02", entries: [{ studentId: student._id, present: true }] };
+  await AttendanceRegister.collection.insertMany([{ ...register, subjectId: null }, { ...register, subjectId: new mongoose.Types.ObjectId() }] as never);
+  const parent = await Parent.create({ firstName: "Test", lastName: "Parent", email: "family@example.test", status: "active", children: [student._id] });
+  const cookie = "parent_token=" + signAccessToken(parent.id, "parent", 0) + "; csrf_token=test-csrf";
+  const response = await request("/api/parent/children/" + student.id + "/attendance", "GET", undefined, cookie);
+  const [row] = (await response.json()).data;
+  assert.equal(row.eligibleDays, 3);
+  assert.equal(row.recordedDays, 1);
+  assert.equal(row.present, 1);
+  assert.equal(row.records.length, 2);
+  const notice = await AccountNotification.create({ category: "parent", accountId: parent._id, title: "Reminder", body: "Meeting" });
+  const notices = "/api/parent/notices";
+  assert.equal((await (await request(notices + "?q=Meeting&read=unread", "GET", undefined, cookie)).json()).data.length, 1);
+  assert.equal((await request(notices + "/" + notice.id + "/read", "POST", {}, cookie)).status, 200);
+  assert.equal((await (await request(notices + "?read=unread", "GET", undefined, cookie)).json()).data.length, 0);
+  assert.equal((await request(notices + "/" + notice.id, "DELETE", {}, cookie)).status, 204);
+  const profile = await request("/api/parent/profile/parent", "PATCH", { firstName: "Updated" }, cookie);
+  assert.equal(profile.status, 200);
+  const history = await AuditLog.findOne({ targetId: parent._id, action: "own profile updated" }).orFail();
+  assert.deepEqual(history.details.before, { firstName: "Test" });
+  assert.deepEqual(history.details.after, { firstName: "Updated" });
+  const endpoint = "https://example.test/push";
+  const subscriptionPath = "/api/parent/push-subscription";
+  assert.equal((await request(subscriptionPath, "POST", { endpoint, keys: { p256dh: "test", auth: "test" } }, cookie)).status, 204);
+  assert.equal((await request(subscriptionPath, "DELETE", { endpoint }, cookie)).status, 204);
+  const preferences = "/api/parent/notification-preferences";
+  assert.equal((await request(preferences, "PATCH", { email: false }, cookie)).status, 200);
+  assert.deepEqual((await (await request(preferences, "GET", undefined, cookie)).json()).data, { email: false, push: true });
 });

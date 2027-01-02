@@ -2,6 +2,8 @@ import type { RequestHandler } from "express";
 import { v2 as cloudinary } from "cloudinary";
 import { configurePrivateMedia } from "../services/media.service.js";
 import { updateOwnProfile } from "../services/profile.service.js";
+import { assessTermFees } from "../services/fee-assessments.service.js";
+import { audit, placementInput, validatePlacement, writeAcademicContext } from "../services/academics.service.js";
 import mongoose from "mongoose";
 import { EmailJob, School, StatusHistory } from "../models/platform.model.js";
 import AuditLog from "../models/audit.log.model.js";
@@ -220,7 +222,9 @@ export function updateAccount(
         409,
       );
       const before = account.status;
-      const beforeDecision = {status:account.status,role:account.role,suspendedUntil:account.get("suspendedUntil")};
+      const historyKeys = ["firstName", "lastName", "email", "phone", "address", "dateOfBirth", "gender", "previousSchool", "role", "status", "suspendedUntil", "class", "department", "levelId", "armId"];
+      const snapshot = () => Object.fromEntries(historyKeys.map((key) => [key, account.get(key) ?? null]));
+      const previous = snapshot();
       const wasActiveSuperAdmin =
         category === "admin" &&
         before === "active" &&
@@ -343,9 +347,24 @@ export function updateAccount(
         check(/^\d{4}-\d{2}-\d{2}$/.test(birthday) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === birthday && date < new Date(), "Enter a valid date of birth");
         account.set("dateOfBirth", date);
       }
+      const approval = category === "student" && before === "pending" && account.status === "active";
+      let approvalScope;
+      if (approval) {
+        const school = await writeAcademicContext(session);
+        check(school.activeSessionId && school.activeTermId, "Activate a session and term before approving enrollment", 409);
+        check(account.get("levelId"), "Select an application class before approval", 409);
+        const target = await validatePlacement(placementInput({ levelId: account.get("levelId"), armId: account.get("armId") }), session);
+        const enrollment = await new Enrollment({ ...target, studentId: account._id, sessionId: school.activeSessionId, termId: school.activeTermId }).save({ session });
+        account.set({ class: target.className, department: target.departmentName });
+        approvalScope = { sessionId: school.activeSessionId, termId: school.activeTermId };
+        await audit(session, req.admin!, "student enrolled", "enrollment", enrollment._id, { after: enrollment.toObject() });
+      }
+      const current = snapshot();
+      const changed = historyKeys.filter((key) => JSON.stringify(previous[key]) !== JSON.stringify(current[key]));
       account.sessionVersion += 1;
       account.__v += 1;
       await account.save({ session });
+      if (approvalScope) await assessTermFees(approvalScope.sessionId, approvalScope.termId, session, { studentId: account._id });
       if (before !== account.status)
         await StatusHistory.create(
           [
@@ -369,8 +388,9 @@ export function updateAccount(
             targetType: category,
             details: {
               reason,
-              before: beforeDecision, after:{status:account.status,role:account.role,suspendedUntil:account.get("suspendedUntil")},
-              fields: Object.keys(req.body).filter((key) => key !== "reason"),
+              before: Object.fromEntries(changed.map((key) => [key, previous[key]])),
+              after: Object.fromEntries(changed.map((key) => [key, current[key]])),
+              fields: changed,
             },
           },
         ],

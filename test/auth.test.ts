@@ -44,6 +44,7 @@ let account: {
 };
 let accounts: Record<PrincipalType, typeof account>;
 const models = { admin: Admin, student: Student, teacher: Teacher, parent: Parent };
+let loginEvents: Record<string, unknown>[];
 let exists = true;
 let databaseError = false;
 let baseUrl: string;
@@ -117,7 +118,8 @@ beforeEach(() => {
       return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
     });
   }
-  mock.method(AuditLog, "create", async () => ({}));
+  loginEvents = [];
+  mock.method(AuditLog, "create", async (event: Record<string, unknown>) => { loginEvents.push(event); return {}; });
 });
 afterEach(() => mock.restoreAll());
 
@@ -230,6 +232,10 @@ test("login issues versioned cookies and refresh accepts them on its actual rout
     email: "admin@example.test", password, rememberMe: true,
   });
   assert.equal(login.status, 200);
+  assert.equal(loginEvents.length, 1);
+  assert.equal(loginEvents[0]?.action, "admin login");
+  assert.equal(String(loginEvents[0]?.admin), String(id));
+  assert.equal(String(loginEvents[0]?.targetId), String(id));
   assert.equal(verifyToken(cookieValue(login, "admin_token"), "admin").sv, 3);
   const refreshToken = cookieValue(login, "refresh_token");
   assert.equal(verifyToken(refreshToken, "admin", true).sv, 3);

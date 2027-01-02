@@ -1,3 +1,4 @@
+import { notificationPreferences } from "../controllers/class-communication.controller.js";
 import { readTimetable } from "../controllers/timetable.controller.js";
 import { Router } from "express";
 import { teacherAuthenticate } from "../middleware/authenticationMiddleware.js";
@@ -69,6 +70,8 @@ import {
 
 const router: Router = Router();
 
+router.get("/notification-preferences", teacherAuthenticate, notificationPreferences("teacher"));
+router.patch("/notification-preferences", teacherAuthenticate, notificationPreferences("teacher"));
 router.post("/push-subscription", teacherAuthenticate, savePushSubscription("teacher"));
 router.delete("/push-subscription", teacherAuthenticate, savePushSubscription("teacher", true));
 router.get("/timetable", teacherAuthenticate, readTimetable);

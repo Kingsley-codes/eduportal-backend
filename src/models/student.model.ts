@@ -49,6 +49,10 @@ const studentSchema = new Schema(
       validate: Number.isInteger,
       immutable: true,
     },
+    notificationPreferences: {
+      email: { type: Boolean, default: true },
+      push: { type: Boolean, default: true },
+    },
     firstName: {
       type: String,
       required: true,

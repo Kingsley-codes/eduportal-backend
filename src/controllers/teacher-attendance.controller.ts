@@ -10,6 +10,7 @@ import {
   dateOnly,
   requireVersion,
   schoolDate,
+  schoolDay,
 } from "../services/academics.service.js";
 import {
   idList,
@@ -18,18 +19,6 @@ import {
   teachingRoster,
   type TeachingContext,
 } from "../services/teaching.service.js";
-
-function schoolDay(context: TeachingContext, date: string) {
-  return (
-    date >= context.term.start &&
-    date <= context.term.end &&
-    !context.weekendDays.includes(new Date(`${date}T00:00:00Z`).getUTCDay()) &&
-    !(context.term.calendar ?? []).some(
-      ({ kind, start, end }) =>
-        kind === "holiday" && start <= date && date <= end,
-    )
-  );
-}
 
 function registerScope(context: TeachingContext) {
   return { ...context.scope, subjectId: context.subjectId ?? null };

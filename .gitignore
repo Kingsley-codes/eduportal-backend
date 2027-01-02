@@ -40,4 +40,5 @@ next-env.d.ts
 *-results.log
 /docs
 scripts/
-test/
+test/*
+!test/payment-concurrency.test.ts

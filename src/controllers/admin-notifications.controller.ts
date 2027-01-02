@@ -16,17 +16,18 @@ export const createAdminNotification: RequestHandler = async (req, res) => {
   check(requested === undefined || (Array.isArray(requested) && requested.length > 0 && requested.length <= 200), "Select up to 200 individual recipients");
   const emails = Array.isArray(requested) ? [...new Set(requested.map(email))] : [];
   const filter = { status: "active" as const, email: emails.length ? { $in: emails } : { $type: "string" as const } };
-  const jobs: Array<{ accountId: unknown; category: string; to: string; subject: string; encryptedBody: string }> = [];
+  const jobs: Array<{ accountId: unknown; category: string; emailEnabled: boolean; to: string; subject: string; encryptedBody: string }> = [];
   for (const target of new Set(req.body.targets as typeof categories[number][])) {
     const accounts = target === "parents"
-      ? await Parent.find(filter).select("_id email").lean()
+      ? await Parent.find(filter).select("_id email notificationPreferences").lean()
       : target === "students"
-        ? await Student.find(filter).select("_id email").lean()
-        : await Teacher.find(filter).select("_id email").lean();
-    for (const account of accounts) jobs.push({ accountId: account._id, category: target.slice(0, -1), to: account.email, subject: title, encryptedBody: encrypt(body) });
+        ? await Student.find(filter).select("_id email notificationPreferences").lean()
+        : await Teacher.find(filter).select("_id email notificationPreferences").lean();
+    for (const account of accounts) jobs.push({ accountId: account._id, category: target.slice(0, -1), emailEnabled: account.notificationPreferences?.email !== false, to: account.email, subject: title, encryptedBody: encrypt(body) });
   }
   check(emails.every((address) => jobs.some((job) => job.to === address)), "Some recipients are outside the selected active groups", 409);
   check(jobs.length > 0, "No active accounts were found for the selected audience", 404);
-  await EmailJob.insertMany(jobs, { ordered: false });
-  res.status(202).json({ status: "success", data: { recipients: jobs.length }, message: "Notification queued for email delivery." });
+  const enabled = jobs.filter((job) => job.emailEnabled);
+  await EmailJob.insertMany(enabled, { ordered: false });
+  res.status(202).json({ status: "success", data: { recipients: enabled.length }, message: "Notification queued for email delivery." });
 };

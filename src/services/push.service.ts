@@ -1,3 +1,4 @@
+import { modelFor } from "./accounts.service.js";
 import { createRequire } from "node:module";
 import { PushSubscription } from "../models/push-subscription.model.js";
 
@@ -13,7 +14,8 @@ function configured() {
 
 export async function sendClassPush(principal: "student" | "parent" | "teacher", ids: string[], url = "/"+principal+"/notifications") {
   if (!configured() || !ids.length) return;
-  const subscriptions = await PushSubscription.find({ principal, accountId: { $in: ids } }).lean();
+  const enabled = await modelFor(principal).distinct("_id", { _id: { $in: ids }, "notificationPreferences.push": { $ne: false } });
+  const subscriptions = await PushSubscription.find({ principal, accountId: { $in: enabled } }).lean();
   await Promise.all(subscriptions.map(async (subscription) => {
     try {
       await webpush.sendNotification(subscription as Parameters<typeof webpush.sendNotification>[0], JSON.stringify({

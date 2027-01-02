@@ -233,3 +233,17 @@ export function parseTerms(input: unknown, start: string, end: string) {
   });
   return terms;
 }
+
+type TermCalendar = Awaited<ReturnType<typeof resolveTerm>>["term"];
+
+export function schoolDay(context: { term: TermCalendar; weekendDays: number[] }, date: string) {
+  return (
+    date >= context.term.start &&
+    date <= context.term.end &&
+    !context.weekendDays.includes(new Date(`${date}T00:00:00Z`).getUTCDay()) &&
+    !(context.term.calendar ?? []).some(
+      ({ kind, start, end }) =>
+        kind === "holiday" && start <= date && date <= end,
+    )
+  );
+}

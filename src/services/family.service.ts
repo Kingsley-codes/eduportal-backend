@@ -110,9 +110,9 @@ export async function notifyParentLink(parentId: Types.ObjectId, studentId: Type
   const name = [student.firstName, student.lastName].join(" ");
   const body = outcome === "linked" ? name + " has been linked to your account." : "Your request to link " + name + " was " + outcome + ".";
   if (outcome !== "linked") {
-    const parent = await Parent.findById(parentId).select("email").session(session).lean();
+    const parent = await Parent.findById(parentId).select("email notificationPreferences").session(session).lean();
     check(parent, "Parent unavailable",404);
-    await EmailJob.create([{accountId:parentId,category:"parent",to:parent.email,subject:"Update on your student link request",encryptedBody:encrypt(body)}],{session});
+    if (parent.notificationPreferences?.email !== false) await EmailJob.create([{accountId:parentId,category:"parent",to:parent.email,subject:"Update on your student link request",encryptedBody:encrypt(body)}],{session});
   }
   await AccountNotification.create([{ accountId: parentId, category: "parent", title: "Student link " + outcome, body }], { session });
 }

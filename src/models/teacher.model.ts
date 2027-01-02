@@ -6,6 +6,10 @@ import { accountIdField, newAccountId } from "../helpers/accountId.js";
 const teacherSchema = new Schema(
   {
     teacherID: accountIdField("teacher"),
+    notificationPreferences: {
+      email: { type: Boolean, default: true },
+      push: { type: Boolean, default: true },
+    },
     firstName: {
       type: String,
       required: true,

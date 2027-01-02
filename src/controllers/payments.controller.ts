@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
-import { check, fields, text, encrypt } from "../helpers/platform.js";
+import { check, fields, text, encrypt, HttpError } from "../helpers/platform.js";
 import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
 import Parent from "../models/parent.model.js";
 import Student from "../models/student.model.js";
@@ -9,22 +9,20 @@ import { Transaction } from "../models/transaction.model.js";
 import { audit } from "../services/academics.service.js";
 import { recordId } from "../services/family.service.js";
 import { EmailJob } from "../models/platform.model.js";
-import { refundNotifications } from "../services/notifications.service.js";
+import { queueRefundNotifications, sendRefundPush } from "../services/notifications.service.js";
 
 const gateway = "https://api.flutterwave.com/v3";
 type Entry = { kind: string; status: string; amountKobo: number };
 
-async function queuePaymentReceipts(entry: { _id: mongoose.Types.ObjectId; studentId: mongoose.Types.ObjectId; assessmentId: mongoose.Types.ObjectId; amountKobo: number; kind: string; txRef?: string | null; providerReference?: string | null; verifiedAt?: Date | null; createdAt: Date }) {
-  const [student, parents, assessment] = await Promise.all([
-    Student.findById(entry.studentId).select("firstName email").lean(),
-    Parent.find({ children: entry.studentId, status: "active" }).select("firstName email").lean(),
-    FeeAssessment.findById(entry.assessmentId).select("sessionName termName className").lean(),
-  ]);
+async function queuePaymentReceipts(entry: { _id: mongoose.Types.ObjectId; studentId: mongoose.Types.ObjectId; assessmentId: mongoose.Types.ObjectId; amountKobo: number; kind: string; txRef?: string | null; providerReference?: string | null; verifiedAt?: Date | null; createdAt: Date }, session: mongoose.ClientSession) {
+  const student = await Student.findById(entry.studentId).select("firstName email notificationPreferences").session(session).lean();
+  const parents = await Parent.find({ children: entry.studentId, status: "active" }).select("firstName email notificationPreferences").session(session).lean();
+  const assessment = await FeeAssessment.findById(entry.assessmentId).select("sessionName termName className").session(session).lean();
   if (!student) return;
   const receiptNumber = `EPR-${String(entry._id).slice(-10).toUpperCase()}`;
   const detail = `Receipt ${receiptNumber}\nStudent: ${student.firstName}\nAssessment: ${assessment?.className ?? "School"} · ${assessment?.sessionName ?? ""} ${assessment?.termName ?? ""}\nAmount paid: NGN ${(entry.amountKobo / 100).toLocaleString("en-NG", { minimumFractionDigits: 2 })}\nMethod: ${entry.kind}\nReference: ${entry.providerReference ?? entry.txRef ?? String(entry._id)}\nPaid: ${(entry.verifiedAt ?? entry.createdAt).toISOString()}`;
-  const recipients = [{ accountId: student._id, category: "student", to: student.email, name: student.firstName }, ...parents.map((parent) => ({ accountId: parent._id, category: "parent", to: parent.email, name: parent.firstName }))];
-  await EmailJob.insertMany(recipients.map((recipient) => ({ accountId: recipient.accountId, category: recipient.category, to: recipient.to, subject: `Payment receipt ${receiptNumber}`, encryptedBody: encrypt(`Hello ${recipient.name},\n\nYour school fee payment was successful. Keep this receipt for your records.\n\n${detail}\n\nYou can view and print a PDF receipt from your EduPortal payment history.`) })));
+  const recipients = [{ accountId: student._id, category: "student", to: student.email, name: student.firstName, emailEnabled: student.notificationPreferences?.email !== false }, ...parents.map((parent) => ({ accountId: parent._id, category: "parent", to: parent.email, name: parent.firstName, emailEnabled: parent.notificationPreferences?.email !== false }))];
+  await EmailJob.insertMany(recipients.filter((recipient) => recipient.emailEnabled).map((recipient) => ({ accountId: recipient.accountId, category: recipient.category, to: recipient.to, subject: `Payment receipt ${receiptNumber}`, encryptedBody: encrypt(`Hello ${recipient.name},\n\nYour school fee payment was successful. Keep this receipt for your records.\n\n${detail}\n\nYou can view and print a PDF receipt from your EduPortal payment history.`) })), { session });
 }
 
 async function syncTransaction(entry: {
@@ -62,7 +60,7 @@ async function syncTransaction(entry: {
       txRef: entry.txRef ?? "", notes: entry.notes ?? "", reason: entry.reason ?? "",
       createdAt: entry.createdAt, updatedAt: entry.updatedAt,
     }, $setOnInsert: { transactionId: `EPT-${new Date().getFullYear()}-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}` } },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).session(session ?? null);
   return transaction;
 }
@@ -105,6 +103,7 @@ async function assessmentBalance(
   assessmentId: mongoose.Types.ObjectId,
   session?: mongoose.ClientSession,
 ) {
+  if (session) await FeeAssessment.updateOne({ _id: assessmentId }, { $inc: { __v: 1 } }, { session });
   const assessment = await FeeAssessment.findById(assessmentId)
     .session(session ?? null)
     .lean();
@@ -290,11 +289,7 @@ export const initializePayment: RequestHandler = async (req, res) => {
         },
       });
   } catch (error) {
-    if (gotProviderResponse)
-      await FeeLedgerEntry.updateOne(
-        { _id: entry._id, status: "pending" },
-        { $set: { status: "failed" } },
-      );
+    if (gotProviderResponse) await failPendingCheckout(entry._id);
     throw error;
   }
 };
@@ -339,10 +334,20 @@ export const initializeStudentPayment: RequestHandler = async (req, res) => {
     check(response.ok && result.status === "success" && result.data?.link, result.message ?? "Flutterwave checkout could not be started", 502);
     res.status(201).json({ status: "success", data: { paymentUrl: result.data.link, reference: txRef, entryId: entry._id } });
   } catch (error) {
-    if (gotProviderResponse) await FeeLedgerEntry.updateOne({ _id: entry._id, status: "pending" }, { $set: { status: "failed" } });
+    if (gotProviderResponse) await failPendingCheckout(entry._id);
     throw error;
   }
 };
+
+async function failPendingCheckout(id: mongoose.Types.ObjectId) {
+  await mongoose.connection.transaction(async (session) => {
+    const entry = await FeeLedgerEntry.findOneAndUpdate(
+      { _id: id, status: "pending" }, { $set: { status: "failed" } },
+      { session, returnDocument: "after" },
+    );
+    if (entry) await syncTransaction(entry.toObject(), undefined, session);
+  });
+}
 
 async function fetchFlutterwaveTransaction(txId: string) {
   const response = await fetch(
@@ -388,18 +393,22 @@ async function settleOnlinePayment(data: Record<string, unknown>, allowFailed = 
     provider: "flutterwave",
   });
   check(existing, "Payment reference not found", 404);
-  const expected = Math.round((existing.amountKobo / 100) * 100) / 100;
+  check(txId && txRef && existing.kind === "online", "Invalid provider payment reference", 409);
+  const expected = existing.amountKobo / 100;
   check(
     Number(data.amount) >= expected && data.currency === "NGN",
     "Verified amount does not match the payment",
     409,
   );
-  const justSettled = await mongoose.connection.transaction(async (session) => {
+  await mongoose.connection.transaction(async (session) => {
     const current = await FeeLedgerEntry.findOne({ _id: existing._id }).session(
       session,
     );
     check(current, "Payment record unavailable", 404);
-    if (current.status === "successful") return false;
+    if (current.status === "successful") {
+      check(current.providerReference === txId, "Payment already settled with a different provider transaction", 409);
+      return;
+    }
     check(
       current.status === "pending" || (allowFailed && current.status === "failed"),
       "Payment is no longer pending",
@@ -423,13 +432,9 @@ async function settleOnlinePayment(data: Record<string, unknown>, allowFailed = 
       flwRef: data.flw_ref,
     };
     await current.save({ session });
-    return true;
+    await syncTransaction(current.toObject(), undefined, session);
+    await queuePaymentReceipts(current.toObject(), session);
   });
-  const settled = await FeeLedgerEntry.findById(existing._id).lean();
-  if (settled) {
-    await syncTransaction(settled);
-    if (justSettled) await queuePaymentReceipts(settled);
-  }
   return existing._id;
 }
 
@@ -553,34 +558,7 @@ export const flutterwaveWebhook: RequestHandler = async (req, res) => {
     await settleOnlinePayment(verified);
   }
   if (event.event?.startsWith("refund.") && event.data?.id) {
-    const refund = await FeeLedgerEntry.findOne({
-      provider: "flutterwave",
-      kind: "refund",
-      providerReference: String(event.data.id),
-      status: "pending",
-    });
-    if (refund) {
-      const status = String(event.data.status ?? "").toLowerCase();
-      if (
-        [
-          "completed-mpgs",
-          "completed-bank-transfer",
-          "completed-momo",
-          "completed-preauth",
-          "successful",
-        ].includes(status)
-      ) {
-        refund.status = "successful";
-        refund.verifiedAt = new Date();
-        refund.providerData = event.data;
-        await refund.save();
-        await refundNotifications(refund.toObject());
-      } else if (["failed", "cancelled"].includes(status)) {
-        refund.status = "failed";
-        refund.providerData = event.data;
-        await refund.save();
-      }
-    }
+    await applyRefundEvent(String(event.data.id), event.data);
   }
   res.status(200).json({ received: true });
 };
@@ -679,7 +657,7 @@ export const listFinanceLedger: RequestHandler = async (req, res) => {
   const byAssessment = new Map(
     assessments.map((assessment) => [String(assessment._id), assessment]),
   );
-  const transactions = await Promise.all(items.map((item) => syncTransaction(item)));
+  const transactions = await Transaction.find({ ledgerEntryId: { $in: items.map((item) => item._id) } });
   const byLedger = new Map(transactions.map((item) => [String(item.ledgerEntryId), item]));
   res.json({
     status: "success",
@@ -779,10 +757,10 @@ export const recordManualPayment: RequestHandler = async (req, res) => {
       { studentId: assessment.studentId, amountKobo, method },
     );
     await syncTransaction(saved!.toObject(), payer, session);
+    await queuePaymentReceipts(saved!.toObject(), session);
     return saved;
   });
   check(entry, "Payment could not be saved", 500);
-  await queuePaymentReceipts(entry.toObject());
   res.status(201).json({ status: "success", data: entry });
 };
 
@@ -809,108 +787,71 @@ async function adminRefund(
     "Enter a positive whole amount in kobo",
   );
   const reason = text(req.body.reason, "Reason", 500);
-  const original = await FeeLedgerEntry.findById(originalId).lean();
-  check(
-    original?.status === "successful" &&
-      ["online", "cash", "transfer"].includes(original.kind),
-    "Successful payment not found",
-    404,
-  );
-  const siblings = await FeeLedgerEntry.find({
-    linkedEntryId: originalId,
-    status: { $in: ["pending", "successful"] },
-  }).lean();
-  const allocated = siblings
-    .filter((item) => ["refund", "reversal"].includes(String(item.kind)))
-    .reduce((sum, item) => sum + item.amountKobo, 0);
-  const refundable =
-    original.amountKobo - allocated;
-  check(
-    amountKobo <= refundable,
-    "Refund exceeds the remaining refundable amount",
-    409,
-  );
-  if (online) {
-    check(
-      original.provider === "flutterwave" && original.providerReference,
-      "Only verified Flutterwave payments can be refunded online",
-      409,
+  const secretKey = online ? config() : undefined;
+  const { entry, providerReference, recipients } = await mongoose.connection.transaction(async (session) => {
+    // A write to the original payment serializes reservations, including legacy
+    // payments whose pending and completed refunds exist only as linked rows.
+    const original = await FeeLedgerEntry.findOneAndUpdate(
+      { _id: originalId, status: "successful", kind: { $in: ["online", "cash", "transfer"] } },
+      { $inc: { __v: 1 } }, { session, timestamps: false },
     );
-    const response = await fetch(
-      `${gateway}/transactions/${encodeURIComponent(original.providerReference)}/refund`,
+    check(original, "Successful payment not found", 404);
+    if (online) check(original.provider === "flutterwave" && original.providerReference,
+      "Only verified Flutterwave payments can be refunded online", 409);
+    const reservations = await FeeLedgerEntry.find({
+      linkedEntryId: originalId, kind: { $in: ["refund", "reversal"] }, status: { $in: ["pending", "successful"] },
+    }).select("amountKobo").session(session).lean();
+    const allocated = reservations.reduce((sum, row) => sum + row.amountKobo, 0);
+    check(amountKobo <= original.amountKobo - allocated, "Refund exceeds the remaining refundable amount", 409);
+    const entry = await new FeeLedgerEntry({
+      studentId: original.studentId, assessmentId: original.assessmentId, parentId: original.parentId,
+      kind: "refund", amountKobo, provider: online ? "flutterwave" : "manual",
+      status: online ? "pending" : "successful", linkedEntryId: originalId, reason, actorId: req.admin,
+      ...(!online && { verifiedAt: new Date() }),
+      ...(!online && req.body.reference && { providerReference: text(req.body.reference, "Refund reference", 100) }),
+    }).save({ session });
+    await audit(session, req.admin!, online ? "online refund reserved" : "manual refund recorded",
+      "fee ledger entry", entry._id, { originalId, amountKobo, reason });
+    await syncTransaction(entry.toObject(), undefined, session);
+    const recipients = online ? null : await queueRefundNotifications(entry.toObject(), session);
+    return { entry, providerReference: original.providerReference, recipients };
+  });
+  if (!online) {
+    if (recipients) await sendRefundPush(recipients);
+    return entry;
+  }
+  const pendingMessage = `Refund ${entry._id} is reserved. Confirm its status with Flutterwave before retrying.`;
+  let response: Response;
+  let result: { status?: string; message?: string; data?: Record<string, unknown> };
+  try {
+    response = await fetch(
+      `${gateway}/transactions/${encodeURIComponent(providerReference!)}/refund`,
       {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${config()}`,
-          "Content-Type": "application/json",
-        },
+        headers: { Authorization: `Bearer ${secretKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ amount: amountKobo / 100 }),
         signal: AbortSignal.timeout(15000),
       },
     );
-    const result = (await response.json()) as {
-      status?: string;
-      message?: string;
-      data?: Record<string, unknown>;
-    };
-    check(
-      response.ok && result.status === "success",
-      result.message ?? "Flutterwave refund request failed",
-      502,
-    );
-    return await FeeLedgerEntry.create({
-      studentId: original.studentId,
-      assessmentId: original.assessmentId,
-      ...(original.parentId ? { parentId: original.parentId } : {}),
-      kind: "refund",
-      amountKobo,
-      provider: "flutterwave",
-      status: "pending",
-      linkedEntryId: originalId,
-      reason,
-      actorId: req.admin!,
-      ...(result.data?.id ? { providerReference: String(result.data.id) } : {}),
-      ...(result.data ? { providerData: result.data } : {}),
-    });
+    result = await response.json();
+  } catch {
+    throw new HttpError(502, pendingMessage);
   }
-  return mongoose.connection.transaction(async (session) => {
-    const [entry] = await FeeLedgerEntry.create(
-      [
-        {
-          studentId: original.studentId,
-          assessmentId: original.assessmentId,
-          ...(original.parentId ? { parentId: original.parentId } : {}),
-          kind: "refund",
-          amountKobo,
-          provider: "manual",
-          status: "successful",
-          linkedEntryId: originalId,
-          reason,
-          actorId: req.admin!,
-          ...(req.body.reference
-            ? {
-                providerReference: text(
-                  req.body.reference,
-                  "Refund reference",
-                  100,
-                ),
-              }
-            : {}),
-          verifiedAt: new Date(),
-        },
-      ],
-      { session },
+  const rejected = response.status < 500 && result?.status === "error";
+  if (!rejected) check(response.ok && result?.status === "success" && result.data?.id, pendingMessage, 502);
+  const saved = await mongoose.connection.transaction(async (session) => {
+    const refund = await FeeLedgerEntry.findOneAndUpdate(
+      { _id: entry._id, status: "pending" },
+      { $set: rejected ? { status: "failed", providerData: result } :
+        { providerReference: String(result.data!.id), providerData: result.data } },
+      { session, returnDocument: "after" },
     );
-    await audit(
-      session,
-      req.admin!,
-      "manual refund recorded",
-      "fee ledger entry",
-      entry!._id,
-      { originalId, amountKobo, reason },
-    );
-    return entry;
+    check(refund, pendingMessage, 409);
+    await syncTransaction(refund.toObject(), undefined, session);
+    return refund;
   });
+  check(!rejected, result.message ?? "Flutterwave rejected the refund", 502);
+  return saved;
 }
 
 export const initiateOnlineRefund: RequestHandler = async (req, res) => {
@@ -921,7 +862,6 @@ export const initiateOnlineRefund: RequestHandler = async (req, res) => {
 export const recordManualRefund: RequestHandler = async (req, res) => {
   const entry = await adminRefund(req, false);
   check(entry, "Refund could not be recorded", 500);
-  await refundNotifications(entry.toObject());
   res.status(201).json({ status: "success", data: entry });
 };
 
@@ -953,23 +893,23 @@ export const refreshRefundStatus: RequestHandler = async (req, res) => {
     result.message ?? "Refund status could not be checked",
     502,
   );
-  const previousStatus = refundEntry.status;
-  const status = String(result.data.status ?? "").toLowerCase();
-  if (
-    [
-      "completed-mpgs",
-      "completed-bank-transfer",
-      "completed-momo",
-      "completed-preauth",
-      "successful",
-    ].includes(status)
-  )
-    refundEntry.status = "successful";
-  else if (["failed", "cancelled"].includes(status)) refundEntry.status = "failed";
-  refundEntry.providerData = result.data;
-  if (refundEntry.status !== "pending") refundEntry.verifiedAt = new Date();
-  await refundEntry.save();
-  if (previousStatus !== "successful" && refundEntry.status === "successful")
-    await refundNotifications(refundEntry.toObject());
-  res.json({ status: "success", data: refundEntry });
+  await applyRefundEvent(refundEntry.providerReference!, result.data);
+  res.json({ status: "success", data: await FeeLedgerEntry.findById(entryId).lean() });
 };
+
+async function applyRefundEvent(reference: string, data: Record<string, unknown>) {
+  const outcome = String(data.status ?? "").toLowerCase();
+  const successful = ["completed-mpgs", "completed-bank-transfer", "completed-momo", "completed-preauth", "successful"].includes(outcome);
+  if (!successful && !["failed", "cancelled"].includes(outcome)) return;
+  const recipients = await mongoose.connection.transaction(async (session) => {
+    const entry = await FeeLedgerEntry.findOneAndUpdate(
+      { provider: "flutterwave", kind: "refund", providerReference: reference, status: "pending" },
+      { $set: { status: successful ? "successful" : "failed", verifiedAt: new Date(), providerData: data } },
+      { session, returnDocument: "after" },
+    );
+    if (!entry) return null;
+    await syncTransaction(entry.toObject(), undefined, session);
+    return successful ? queueRefundNotifications(entry.toObject(), session) : null;
+  });
+  if (recipients) await sendRefundPush(recipients);
+}

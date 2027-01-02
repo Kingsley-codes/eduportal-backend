@@ -1,6 +1,8 @@
 import type { RequestHandler } from "express";
 import { check } from "../helpers/platform.js";
-import { Enrollment, Subject } from "../models/academics.model.js";
+import { schoolDate, schoolDay } from "../services/academics.service.js";
+import { School } from "../models/platform.model.js";
+import { AcademicSession, Enrollment, Subject } from "../models/academics.model.js";
 import { CourseworkScore, CourseworkSubmission, Scorebook, TermReport } from "../models/coursework.model.js";
 import { FeeAssessment, FeeLedgerEntry } from "../models/fees.model.js";
 import { AttendanceRegister } from "../models/teaching.model.js";
@@ -34,15 +36,49 @@ export function childAttendance(parent = false): RequestHandler {
     const studentId = recordId(req.params.studentId);
     await allowedStudent(studentId, parent ? req.parent : undefined);
     const enrollments = await Enrollment.find({ studentId }).lean();
-    const registers = await AttendanceRegister.find({ "entries.studentId": studentId }).sort({ date: 1 }).lean();
+    const registers = await AttendanceRegister.find({ $or: [{ "entries.studentId": studentId }, { "periods.entries.studentId": studentId }] }).sort({ date: 1 }).lean();
     const subjectIds = [...new Set(registers.flatMap((row) => row.subjectId ? [String(row.subjectId)] : []))];
     const subjects = await Subject.find({ _id: { $in: subjectIds } }).select("name").lean();
-    const data = enrollments.map((enrollment) => {
-      const relevant = registers.filter((row) => row.sessionId.equals(enrollment.sessionId) && row.termId.equals(enrollment.termId));
-      const records = relevant.flatMap((row) => row.entries.filter((entry) => entry.studentId.equals(studentId)).map((entry) => ({ date: row.date, subjectId: row.subjectId, subjectName: subjects.find((subject) => row.subjectId && subject._id.equals(row.subjectId))?.name ?? (row.subjectId ? "Subject" : "Class register"), present: entry.present })));
-      const classDays = records.filter((item) => item.subjectId === null);
-      const present = classDays.filter((item) => item.present).length;
-      return { enrollmentId: enrollment._id, sessionId: enrollment.sessionId, termId: enrollment.termId, className: enrollment.className, records, present, absent: classDays.length - present, eligibleDays: classDays.length, percentage: classDays.length ? Math.round(present / classDays.length * 10000) / 100 : null };
+    const sessions = await AcademicSession.find({ _id: { $in: enrollments.map((row) => row.sessionId) } }).lean();
+    const school = await School.findById("school").select("timezone weekendDays").lean();
+    const timezone = school?.timezone ?? "Africa/Lagos";
+    const today = schoolDate(timezone);
+    const data = enrollments.flatMap((enrollment) => {
+      const session = sessions.find((item) => item._id.equals(enrollment.sessionId));
+      const joined = schoolDate(timezone, enrollment.createdAt);
+      const sessionRecords = registers.filter((row) => row.sessionId.equals(enrollment.sessionId));
+      const termIds = new Set([
+        String(enrollment.termId),
+        ...sessionRecords.map((row) => String(row.termId)),
+        ...(session?.terms.filter((term) => term.end >= joined && term.start <= today).map((term) => String(term._id)) ?? []),
+      ]);
+      return [...termIds].map((termId) => {
+        const term = session?.terms.find((item) => String(item._id) === termId);
+        const records = sessionRecords.filter((row) => String(row.termId) === termId).flatMap((row) => {
+          const entries = row.subjectId && row.periods?.length ? row.periods.flatMap((period) => period.entries) : row.entries;
+          const subjectName = row.subjectId ? subjects.find((subject) => subject._id.equals(row.subjectId!))?.name ?? "Subject" : "Class register";
+          return entries.filter((entry) => entry.studentId.equals(studentId)).map((entry) => ({
+            date: row.date, subjectId: row.subjectId, subjectName, present: entry.present,
+          }));
+        });
+        const days = new Map(records.filter((record) => !record.subjectId).map((record) => [record.date, record.present]));
+        const present = [...days.values()].filter(Boolean).length;
+        let eligibleDays = 0;
+        if (term) {
+          const first = joined > term.start ? joined : term.start;
+          const last = today < term.end ? today : term.end;
+          const day = new Date(first + "T00:00:00Z");
+          while (day.toISOString().slice(0, 10) <= last) {
+            if (schoolDay({ term, weekendDays: school?.weekendDays ?? [0, 6] }, day.toISOString().slice(0, 10))) eligibleDays++;
+            day.setUTCDate(day.getUTCDate() + 1);
+          }
+        }
+        return {
+          enrollmentId: enrollment._id, sessionId: enrollment.sessionId, termId, termName: term?.name,
+          className: enrollment.className, records, present, absent: days.size - present,
+          eligibleDays, recordedDays: days.size, percentage: days.size ? Math.round(present / days.size * 10000) / 100 : null,
+        };
+      });
     });
     res.json({ status: "success", data });
   };
